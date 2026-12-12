@@ -115,3 +115,4 @@ Se hace **paso a paso**: un paso, una marca, un commit + push con buen mensaje. 
 ## Markdown
 
 - [x] 45. En los bloques de código: el fondo ya no se pasa de la caja (empezaba 2 columnas antes, porque el indent llevaba el fondo) y el lenguaje se lee (se pintaba del color del borde, que es el fondo mismo; ahora usa `code.lang` del tema). Las tablas van con **caja completa** (bordes por fuera y raya entre cada fila: `┌─┬─┐ │ ├─┼─┤ └─┴─┘`) y el markdown de dentro se pinta igual (`**`, `` ` ```…) **sin cambiar el color del texto** de la fila: la forma sí, el color no
+- [x] 46. Ajuste de las tablas: el texto ya **no se sale** cuando no cabe (una palabra sin espacios partía de más y se salía de la caja — ahora cada trozo va en su propia fila, también en los párrafos con una URL larguísima —) y las filas **no se ponen más gris** que el resto del texto (iban con el gris de la salida de tools; ahora llevan el color del texto normal y solo la cabecera destaca, en negrita)
