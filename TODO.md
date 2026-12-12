@@ -111,3 +111,7 @@ Se hace **paso a paso**: un paso, una marca, un commit + push con buen mensaje. 
 ## Auditoría raw del backend
 
 - [x] 44. `node bin/deca.js backend settings logs true` activa la auditoría: cada petición a un modelo real deja en `/tmp/decail-logs` sus ficheros con **el mismo formato y nombramiento que el proxy** (`<fecha>-<seq-003>-original.json` con lo enviado, `<base>-raw-01.txt` con la respuesta en crudo y `<base>-raw-01.meta.json` con modelo/nivel/ms). `backend settings` solo lista, `logs false` apaga; apagado no se crea ni la carpeta, y el cambio lo obedece el daemon que ya está corriendo (no hay que reiniciarlo)
+
+## Markdown
+
+- [x] 45. En los bloques de código: el fondo ya no se pasa de la caja (empezaba 2 columnas antes, porque el indent llevaba el fondo) y el lenguaje se lee (se pintaba del color del borde, que es el fondo mismo; ahora usa `code.lang` del tema). Las tablas van con **caja completa** (bordes por fuera y raya entre cada fila: `┌─┬─┐ │ ├─┼─┤ └─┴─┘`) y el markdown de dentro se pinta igual (`**`, `` ` ```…) **sin cambiar el color del texto** de la fila: la forma sí, el color no

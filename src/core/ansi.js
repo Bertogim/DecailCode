@@ -173,4 +173,10 @@ export const BOX = {
   square: { tl: '┌', tr: '┐', bl: '└', br: '┘', h: '─', v: '│' },
   double: { tl: '╔', tr: '╗', bl: '╚', br: '╝', h: '═', v: '║' },
   heavy: { tl: '┏', tr: '┓', bl: '┗', br: '┛', h: '━', v: '┃' },
+  // una tabla: los mismos que square más las esquinas de dentro, para las
+  // rayas que cruzan (├─┼─┤ ┬ ┴): borde de fuera y de dentro de fila
+  table: {
+    tl: '┌', tr: '┐', bl: '└', br: '┘', h: '─', v: '│',
+    l: '├', r: '┤', m: '┼', t: '┬', b: '┴',
+  },
 }

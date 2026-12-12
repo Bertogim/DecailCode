@@ -210,13 +210,36 @@ ok('horizontal rules and indented code blocks', () => {
     assert.equal(numero?.[1]?.fg, t.codeSyntax.number, 'and the number, the its own')
   })
   ok('tables: header, separator and rows, with alignment', () => {
-    const filas = mdBlocks('| A | B | C |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |', t, 60, { fg: '#fff' })
+    const filas = mdBlocks('| A | B | C |\n| :-- | :-: | --: |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |', t, 60, { fg: '#fff' })
     const texto = filas.map((f) => f.map(([x]) => x).join(''))
-    assert.ok(texto[0].includes('A') && texto[0].includes('C'), 'the header is there')
-    assert.match(texto[1], /─{3,}/, 'with its separator')
-    assert.ok(texto[2].includes('1'), 'and the rows')
-    const derecha = texto[2].indexOf('3') > texto[2].indexOf('1')
-    assert.ok(derecha, `the last column goes to the right: ${JSON.stringify(texto[2])}`)
+    // la caja: borde por fuera (┌ ┐ └ ┘) y por dentro de fila (┬ ┼ ┴)
+    assert.ok(texto[0].startsWith('┌') && texto[0].trimEnd().endsWith('┐'), `borde de arriba: ${texto[0]}`)
+    assert.ok(texto[0].includes('┬'), 'con sus cruces')
+    assert.ok(texto[texto.length - 2].startsWith('└') && texto[texto.length - 2].endsWith('┘'), 'y de abajo')
+    assert.ok(texto[1].includes('A') && texto[1].includes('C'), 'the header is there')
+    assert.ok(texto[3].includes('1'), 'and the rows')
+    assert.ok(texto[5].includes('4'), 'the second row too')
+    const derecha = texto[3].indexOf('3') > texto[3].indexOf('1')
+    assert.ok(derecha, `the last column goes to the right: ${JSON.stringify(texto[3])}`)
+    // raya tras la cabecera y otra entre cada par de filas de datos
+    const rayas = texto.filter((l) => l.includes('┼'))
+    assert.equal(rayas.length, 2, `una tras la cabecera y otra entre las dos filas: ${rayas.length}`)
+    assert.ok(rayas.every((l) => l.startsWith('├') && l.trimEnd().endsWith('┤')), 'con sus ├ ┤')
+    // y todas las filas miden lo mismo: la tabla es cuadrada
+    const anchos = filas.map((f) => f.reduce((a, [x]) => a + strWidth(x), 0)).filter((w) => w > 0)
+    assert.ok(anchos.every((w) => w === anchos[0]), `alineada: ${anchos.join(',')}`)
+  })
+  ok('dentro de la tabla el markdown se pinta y no cambia el color', () => {
+    const estilo = { fg: t.toolOutput.fg }
+    const filas = mdBlocks('| A | B |\n| - | - |\n| x | **negrita** y `code` |', t, 40, estilo)
+    const fila = filas.find((f) => f.some(([x]) => x === 'negrita'))
+    assert.ok(fila, 'la fila con el markdown está')
+    const seg = fila.find(([x]) => x === 'negrita')
+    assert.ok(seg[1].bold, 'la negrita es negrita')
+    assert.equal(seg[1].fg, t.toolOutput.fg, 'pero del color de la fila, no del markdown')
+    const cod = fila.find(([x]) => x === 'code')
+    assert.ok(cod[1].bg, 'el código inline conserva su fondo')
+    assert.equal(cod[1].fg, t.toolOutput.fg, 'y se queda también con el color de la fila')
   })
   ok('nested quotes: each > is a level', () => {
     const filas = mdBlocks('> una\n>\n> > anidada', t, 60, { fg: '#fff' })
@@ -250,8 +273,12 @@ ok('horizontal rules and indented code blocks', () => {
     const filas = mdBlocks('| A | B |\n| - | - |\n| x | una celda larguísima que no cabe de ninguna manera en el ancho |', t, 40, { fg: '#fff' })
     const texto = filas.map((f) => f.map(([x]) => x).join(''))
     assert.ok(!texto.join('').includes('…'), 'sin elipse')
-    const junto = texto.join(' ').replace(/\s+/g, ' ')
+    // quitar los bordes para juntar el texto repartido por las filas
+    const junto = texto.join(' ').replace(/[┌┐└┘├┤┬┴┼─│]/g, ' ').replace(/\s+/g, ' ').trim()
     assert.ok(junto.includes('una celda larguísima que no cabe de ninguna manera'), 'y el texto completo está')
+    // y la tabla sigue cuadrada: todas las filas miden lo mismo
+    const anchos = filas.map((f) => f.reduce((a, [x]) => a + strWidth(x), 0)).filter((w) => w > 0)
+    assert.ok(anchos.every((w) => w === anchos[0]), `alineada: ${anchos.join(',')}`)
     // un <br> parte la celda en varias filas
     const br = mdBlocks('| A |\n| - |\n| uno<br>dos<br>tres |', t, 40, { fg: '#fff' })
       .map((f) => f.map(([x]) => x).join(''))

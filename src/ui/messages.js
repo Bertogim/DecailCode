@@ -103,11 +103,18 @@ function cajaCodigo(body, t, width, lang, indent) {
   // between the corners there is 1 + inner + 1: exactly what the body rows use
   const relleno = Math.max(0, inner + 2 - strWidth(caption))
   const borde = { ...t.code.bg ? { bg: t.code.bg } : {}, fg: t.code.border }
-  const out = [[S(pad + BOX.rounded.tl + caption + BOX.rounded.h.repeat(relleno) + BOX.rounded.tr, borde)]]
+  // el lenguaje se lee: antes se pintaba del color del BORDE, que es el fondo
+  // mismo oscuro y no se veía. El tema guarda su color para esto (code.lang)
+  const estTitulo = lang
+    ? { ...borde, fg: t.code.lang || t.code.fg, bold: true }
+    : borde
+  const out = [[S(pad + BOX.rounded.tl + caption + BOX.rounded.h.repeat(relleno) + BOX.rounded.tr, estTitulo)]]
   for (const codeLine of body) {
     // cada línea cabe en 1..n filas de la caja, partida por columnas
     for (const segsLinea of filasDeCodigo(codeLine, lang, t, inner)) {
-      const segs = [S(pad, { bg: t.code.bg }), S(BOX.rounded.v, borde), S(' ', { bg: t.code.bg })]
+      // el indent va SIN fondo: el fondo empieza justo en la esquina de la
+      // caja, donde empieza el bloque de verdad (no unas columnas antes)
+      const segs = [S(pad, {}), S(BOX.rounded.v, borde), S(' ', { bg: t.code.bg })]
       let usado = 0
       for (const [txt, st] of segsLinea) {
         segs.push(S(txt, { ...st, fg: st.fg || t.code.fg }))
@@ -306,46 +313,63 @@ export function mdBlocks(text, t, width, baseStyle, indent = 0) {
           strWidth(cabeza[c] || ''),
           ...filas.map((f) => strWidth(f[c] || '')),
         )
-        anchos.push(Math.min(largo, Math.max(4, Math.floor((width - indent - (ncol + 1)) / ncol))))
+        // el ancho: lo que pide lo más largo, sin pasarse. Con bordes, cada columna
+        // ocupa su texto + 2 de aire + los separadores: ┌ a ┬ b ┐
+        anchos.push(Math.min(largo, Math.max(3, Math.floor((width - indent - (3 * ncol + 1)) / ncol))))
       }
       const pintaFila = (celdas, estilo) => {
         // cada celda envuelve en las filas que necesite: nunca se corta con …
-        // (y un <br> de la celda es un salto de línea, como en el HTML)
+        // (y un <br> de la celda es un salto de línea, como en el HTML). El
+        // markdown de dentro se pinta (**negrita**, `código`…) manteniendo el
+        // color del texto de la fila: en una tabla manda el color del texto
         const cols = []
         for (let c = 0; c < ncol; c++) {
           const texto = String(celdas[c] || '')
           const piezas = texto.split(/<br\s*\/?>/i)
           const lineas = []
           for (const pieza of piezas) {
-            const partida = wrapWords(pieza, anchos[c])
-            if (partida.length) lineas.push(...partida)
-            else if (pieza === '' && piezas.length > 1) lineas.push('')
+            const partida = mdEnCelda(pieza, t, estilo, anchos[c])
+            lineas.push(...partida)
           }
-          cols.push(lineas.length ? lineas : [''])
+          cols.push(lineas.length ? lineas : [[]])
         }
         const altura = Math.max(...cols.map((l) => l.length))
         for (let fila = 0; fila < altura; fila++) {
-          const segs = [S(pad, estilo)]
-          let x = 0
+          const segs = [S(pad + BOX.table.v, bordeTabla)]
           for (let c = 0; c < ncol; c++) {
-            const linea = cols[c][fila] ?? ''
+            const linea = cols[c][fila] ?? []
             const w = anchos[c]
-            const hueco = w - strWidth(linea)
+            const usado = linea.reduce((a, [txt]) => a + strWidth(txt), 0)
+            const hueco = Math.max(0, w - usado)
             const izq = alin[c] === 'derecha' ? hueco : alin[c] === 'centro' ? Math.floor(hueco / 2) : 0
-            if (x > 0) { segs.push(S(' ', estilo)); x++ }
-            segs.push(S(' '.repeat(izq) + linea + ' '.repeat(hueco - izq), estilo))
-            x += w
+            segs.push(S(' ', estilo))
+            if (izq) segs.push(S(' '.repeat(izq), estilo))
+            for (const [txt, st] of linea) segs.push(S(txt, st))
+            if (hueco - izq > 0) segs.push(S(' '.repeat(hueco - izq), estilo))
+            segs.push(S(' ', estilo), S(BOX.table.v, bordeTabla))
           }
           lines.push(segs)
         }
       }
       const estiloCabeza = { ...baseStyle, bold: true, fg: t.msgAssistant.title }
       const estiloFila = { ...baseStyle, fg: t.toolOutput.fg }
+      // el borde: recto (┌─┬─┐ │ ├─┼─┤ └─┴─┘), del color del meta de tools
+      const bordeTabla = { fg: t.msgTool.meta }
+      const raya = (l, m, r) => [
+        S(pad + l, bordeTabla),
+        S(anchos.map((w) => BOX.table.h.repeat(w + 2)).join(m), bordeTabla),
+        S(r, bordeTabla),
+      ]
+      const total = anchos.reduce((a, w) => a + w, 0) + 3 * ncol + 1
+      lines.push(raya(BOX.table.tl, BOX.table.t, BOX.table.tr)) // ┌───┬───┐
       pintaFila(cabeza, estiloCabeza)
-      // la raya de separación, del ancho de la tabla
-      const total = anchos.reduce((a, w) => a + w, 0) + (ncol - 1)
-      lines.push([S(pad + '─'.repeat(Math.max(3, total)), { fg: t.msgTool.meta })])
-      for (const f of filas) pintaFila(f, estiloFila)
+      lines.push(raya(BOX.table.l, BOX.table.m, BOX.table.r)) // ├───┼───┤
+      filas.forEach((f, k) => {
+        pintaFila(f, estiloFila)
+        // raya entre cada fila: la tabla se lee fila a fila, no en un bloque
+        if (k < filas.length - 1) lines.push(raya(BOX.table.l, BOX.table.m, BOX.table.r))
+      })
+      lines.push(raya(BOX.table.bl, BOX.table.b, BOX.table.br)) // └───┴───┘
       lines.push([])
       continue
     }
@@ -361,6 +385,19 @@ export function mdBlocks(text, t, width, baseStyle, indent = 0) {
   }
 
   return lines
+}
+
+/**
+ * The markdown of a TABLE cell, wrapped to its width. The SHAPE is painted
+ * (bold, italic, the background of the code) but the COLOR of the text stays
+ * that of the row: inside a table what rules is the color of the text, not the
+ * one the markdown would give it elsewhere.
+ * @returns {Array<Array<[string,object]>>} rows of segments, one per line
+ */
+function mdEnCelda(texto, t, estilo, ancho) {
+  // (raw, t, width, baseStyle, indent): el ancho va ANTES del estilo
+  return mdInlineWrapped(texto, t, ancho, estilo, 0)
+    .map((linea) => linea.map(([txt, st]) => [txt, { ...st, fg: estilo.fg }]))
 }
 
 /**
