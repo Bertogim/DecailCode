@@ -351,8 +351,11 @@ export function mdBlocks(text, t, width, baseStyle, indent = 0) {
           lines.push(segs)
         }
       }
+      // la cabecera destaca (negrita y su color de título); las filas van con el
+      // color del texto normal: dentro de una tabla NADA se pone más gris que
+      // el resto del chat (antes se llevaba el gris de la salida de tools)
       const estiloCabeza = { ...baseStyle, bold: true, fg: t.msgAssistant.title }
-      const estiloFila = { ...baseStyle, fg: t.toolOutput.fg }
+      const estiloFila = { ...baseStyle, fg: baseStyle.fg || t.msgAssistant.fg }
       // el borde: recto (┌─┬─┐ │ ├─┼─┤ └─┴─┘), del color del meta de tools
       const bordeTabla = { fg: t.msgTool.meta }
       const raya = (l, m, r) => [
@@ -439,7 +442,10 @@ function mdInlineWrapped(raw, t, width, baseStyle, indent = 0) {
   }
 
   for (const [tok, st] of piezas) {
-    // a word longer than the whole line (a url) breaks by characters
+    // a word longer than the whole line (a url, or a word with no spaces)
+    // breaks by characters — one chunk per line, so nothing overflows: the
+    // old version left the last chunk glued to the one before and it fell out
+    // of the box
     if (strWidth(tok) > avail) {
       if (cur.length) close()
       let resto = tok
@@ -448,7 +454,7 @@ function mdInlineWrapped(raw, t, width, baseStyle, indent = 0) {
         cur.push([trozo, st])
         curW += strWidth(trozo)
         resto = resto.slice(trozo.length)
-        if (strWidth(resto) > avail) close()
+        close()
       }
       if (resto) {
         cur.push([resto, st])
