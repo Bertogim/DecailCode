@@ -29,7 +29,7 @@ const CALLABLE_STORE = new Set([
   'setWorkspacePath', 'newChat', 'closeChat', 'forkChat',
 ])
 /** Chat methods a frontend may call over the socket */
-const CALLABLE_CHAT = new Set(['user', 'assistant', 'system', 'notice', 'clear', 'revertTo'])
+const CALLABLE_CHAT = new Set(['user', 'assistant', 'system', 'notice', 'clear', 'revertTo', 'thinkOpen'])
 
 /** Store properties a frontend may set over the socket (the rest are its own) */
 const SETTABLE_STORE = new Set(['provider', 'model', 'think', 'activeWorkspace', 'activeId'])
@@ -197,14 +197,21 @@ export class BackendServer {
   /** A method of one chat of the store (user, assistant, system...) */
   onChatCall(sock, msg) {
     const name = String(msg.method || '')
-    const chat = this.backend.chatById(msg.id)
+    // el chat llega en `chatId` (el `id` de la trama es el número de secuencia:
+    // los frentes viejos no lo mandaban, así que se acepta también ahí)
+    const chat = this.backend.chatById(msg.chatId ?? msg.id)
     if (!chat || !CALLABLE_CHAT.has(name)) {
       this.send(sock, { t: 'res', id: msg.id, ok: false, error: `not callable: chat.${name}` })
       return
     }
     try {
       chat[name](...(msg.args || []))
-      this.send(sock, { t: 'res', id: msg.id, ok: true, snapshot: this.snapshot() })
+      // el chat cambió: se guarda y TODOS los frentes lo ven (un método de
+      // chat no pasa por el store, así que no emite evento por su cuenta)
+      this.backend.schedulePersist()
+      const snap = this.snapshot()
+      this.broadcast({ t: 'snapshot', snapshot: snap })
+      this.send(sock, { t: 'res', id: msg.id, ok: true, snapshot: snap })
     } catch (err) {
       this.send(sock, { t: 'res', id: msg.id, ok: false, error: err?.message || String(err), snapshot: this.snapshot() })
     }

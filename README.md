@@ -44,7 +44,6 @@ DECAIL_TEST_REAL_API=1 node scripts/test.js    # against the REAL api: it asks f
    ┌ js ────────────────────────────────────────┐
    │ const cursorRow = by + 1 + (rows - 1)      │
    └────────────────────────────────────────────┘
- ● ready
  ╭──────────────────────────────────────────────────────────────────────────────╮
  │❯ Ask anything…                                                               │
  ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -61,6 +60,15 @@ history (`✔ copied: 12 words`, or the error when it could not be copied):
 Bottom: `provider/model`, the mode, and on the right path, workspace,
 context and tokens. The two chips on the left are **buttons**: the model one
 opens the picker and the mode one toggles `build`/`plan`.
+
+A turn that fails **retries on its own** (the same question goes out again,
+up to two times) and its error never lands in the history: it says it in a
+toast **at the bottom** of the chat, right above the input box. When the
+retries run out, `r` with the box empty still asks again by hand.
+
+```
+   │ ✖ error: nvidia/llama-3.1-nemotron-70b-instruct: the api is down │
+```
 
 ---
 

@@ -1,10 +1,14 @@
 // ---------------------------------------------------------------------------
-// toast.js — floating notices at the TOP (copied, errors, warnings)
+// toast.js — floating notices (copied, connected, warnings…)
 //
-// They all go above the message area, stacked: when several are pending they
-// are all visible at once instead of eating each other. Each one is a single
-// row chip with side borders, so it never looks like the pending panel, which
-// lives at the bottom left.
+// The notices go above the message area, stacked: when several are pending
+// they are all visible at once instead of eating each other. Each one is a
+// single row chip with side borders, so it never looks like the pending panel.
+//
+// The ERRORS are the exception: they do NOT go into the chat and they do not
+// wait up there either — they paint at the BOTTOM of the message area, right
+// above the status line and the input box, where you are looking when the
+// answer fails.
 // ---------------------------------------------------------------------------
 
 import { strWidth, truncate } from '../core/text.js'
@@ -43,6 +47,23 @@ export function renderToasts(screen, t, rect, toasts, top = 0) {
   const shown = toasts.slice(-max)
   for (let i = 0; i < shown.length; i++) {
     one(screen, t, rect, shown[i], rect.y + 1 + skip + i)
+  }
+}
+
+/**
+ * Draws the ERRORS at the BOTTOM of the message area, just above the status
+ * line: a failed turn says it there, next to the box, instead of writing it in
+ * the history. Oldest on top, the newest at the very bottom.
+ * @param {Array<{text:string, kind:'err'}>} toasts
+ */
+export function renderToastsBottom(screen, t, rect, toasts) {
+  if (!toasts || !toasts.length) return
+  const max = Math.max(1, rect.h - 2)
+  const shown = toasts.slice(-max)
+  // el último, pegado al final: la fila de antes de la línea de estado
+  const base = rect.y + rect.h - 2
+  for (let i = 0; i < shown.length; i++) {
+    one(screen, t, rect, shown[i], base - (shown.length - 1 - i))
   }
 }
 

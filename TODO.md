@@ -99,6 +99,7 @@ Se hace **paso a paso**: un paso, una marca, un commit + push con buen mensaje. 
 ## Thinking
 
 - [x] 41. El think como `⠋ Thinking…` en la barra de estado; un clic muestra el pensamiento greyed out, otro clic lo esconde; al acabar, cuánto tardó: `● Thought ● 4.4 seconds` (el guión es un círillo `●`, no un `-`)
+- [x] 51. El pensamiento vive **solo en el chat**, en su propio bloque: `+ Thinking ⠋ 3.4s` cerrado de entrada (el `⠋` gira mientras piensa y se queda quieto con la duración al acabar; ni `Thought` ni `seconds` ni la cursiva de base: markdown completo dentro, cursiva solo lo que el modelo escriba como tal). Un clic en la cabecera abre o cierra **ese** pensamiento (cada uno por su cuenta, con hover de botón), y al acabar deja **una línea en blanco** antes de la respuesta. La elección se guarda en la parte (`open`): viaja en el snapshot y persiste al reabrir sesión. La barra de estado ya no lleva nada de think: en reposo está vacía y en curso solo el spinner
 
 ## Imágenes de verdad
 
@@ -118,3 +119,9 @@ Se hace **paso a paso**: un paso, una marca, un commit + push con buen mensaje. 
 - [x] 47. Los chats cerrados **no se eliminan**: se marcan como cerrados y siguen en `/sessions` (donde `⏎` los reabre con toda su historia), y esa lista va **ordenada por último uso** (el más reciente arriba; se sube al abrir un chat o al escribir en él). Cerrar resiste cuando es el último abierto a la vista ("cannot close the last chat"), el estado viaja al daemon y se guarda en disco, así que tras reiniciar el chat sigue ahí cerrado
 
 - [x] 46. Ajuste de las tablas: el texto ya **no se sale** cuando no cabe (una palabra sin espacios partía de más y se salía de la caja — ahora cada trozo va en su propia fila, también en los párrafos con una URL larguísima —) y las filas **no se ponen más gris** que el resto del texto (iban con el gris de la salida de tools; ahora llevan el color del texto normal y solo la cabecera destaca, en negrita)
+
+## Fallos, avisos y tokens
+
+- [x] 48. Los errores **se reintentan solos** (el turno fallido vuelve a salir hasta 2 veces sin tocar la `r`), **no se escriben en el chat** (ni el error ni el mensaje vacío de una petición que falla a la primera) y salen como un **toast abajo del chat**, junto a la caja de escribir (`renderToastsBottom`: la pila de errores vive en su propio sitio, la de arriba sigue igual para los avisos)
+- [x] 49. Fuera el texto gris de encima de la caja cuando está en reposo: ni `ready` ni el `model …` (la línea de estado se queda vacía; el spinner y el indicador de pensar siguen)
+- [x] 50. Los tokens de la barra de abajo son los **reales del proveedor**: `stream_options: {include_usage: true}` en la petición y el `usage` del último chunk alimenta `backend.setUsage` (prompt = contexto usado); la estimación se queda solo para el motor local, y la ventana es la que dice el modelo cuando la API la publica (`context_length` del raw)

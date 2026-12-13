@@ -567,7 +567,7 @@ function lineSegWidth(segs) {
   return w
 }
 
-function renderAssistantMessage(msg, t, width, chat) {
+function renderAssistantMessage(msg, t, width, chat, frame = 0) {
   const base = { fg: t.msgAssistant.fg }
   // every message is drawn with the agent and model it had when generated
   const agent = msg.agent || chat?.agent || 'build'
@@ -587,19 +587,35 @@ function renderAssistantMessage(msg, t, width, chat) {
         out.push(line)
       }
     } else if (part.type === 'reason') {
-      // el pensamiento del modelo: se ve al pedirlo (clic en "Thinking..." de
-      // la barra de estado), greyed out, con su cabecera y lo que tardó
-      if (!part.open) continue
-      const estilo = { fg: t.base.dim, italic: true, dim: true }
-      if (part.ms) {
-        // acabado: cuánto tardó, con su símbolo (no un guión)
-        out.push([S('  ', base), S('● ', { fg: t.msgAssistant.em, bold: true }), S('Thought', estilo), S(' ● ', { fg: t.msgAssistant.em }), S(`${fmtSegundos(part.ms)} seconds`, estilo)])
-      } else {
-        out.push([S('  ', base), S('⠋ ', { fg: t.msgAssistant.em, bold: true }), S('Thinking…', estilo)])
+      // el pensamiento del modelo vive SOLO en el chat: una fila de cabecera
+      // que se despliega con un clic (cada pensamiento se ve o no por su
+      // cuenta) y suelta markdown completo dentro —nada de cursiva de base:
+      // cursiva solo lo que el propio modelo escriba como cursiva—
+      const pensando = !part.ms
+      // + cerrado, - abierto: el marcador dice en qué estado está
+      const marca = part.open ? '-' : t.glyphs.plus
+      // sin cursiva ni símbolos de más: "Thinking", su ⠋ (que gira mientras
+      // está pensando y se queda quieto al acabar) y lo que tardó
+      const estilo = { fg: t.base.dim }
+      const girando = t.glyphs.spinner[frame % t.glyphs.spinner.length]
+      const cabecera = [
+        S('  ', base),
+        S(marca + ' ', { fg: t.msgAssistant.em, bold: true }),
+        S('Thinking', estilo),
+        S(' ' + (pensando ? girando : t.glyphs.spinner[0]), { fg: t.msgAssistant.em, bold: true }),
+      ]
+      if (!pensando) {
+        cabecera.push(S(` ${fmtSegundos(part.ms)}s`, { fg: t.msgTool.meta }))
       }
-      for (const line of mdBlocks(part.text || '', t, width - 6, estilo, 6)) {
-        out.push([S('     ', base), ...line.map(([txt, st]) => S(txt, st))])
+      // la fila lleva su parte: es la zona que un clic abre o cierra
+      out.push({ segs: cabecera, think: part })
+      if (part.open) {
+        for (const line of mdBlocks(part.text || '', t, width - 6, estilo, 6)) {
+          out.push([S('     ', base), ...line.map(([txt, st]) => S(txt, st))])
+        }
       }
+      // cuando acaba, una línea de separación con lo que venga detrás
+      if (!pensando) out.push([])
     } else if (part.type === 'tool') {
       out.push(...renderTool(part, t, width, base))
     } else if (part.type === 'diff') {
@@ -613,7 +629,10 @@ function renderAssistantMessage(msg, t, width, chat) {
     }
   }
   out.push([])
-  return out.map((l) => ({ segs: l, msgId: msg.id }))
+  // las filas pueden llegar como segmentos sueltos ([]) o como {segs, think}
+  return out.map((l) =>
+    Array.isArray(l) ? { segs: l, msgId: msg.id } : { segs: l.segs, msgId: msg.id, think: l.think },
+  )
 }
 
 function renderTool(part, t, width, base) {
@@ -719,8 +738,10 @@ function markSelection(line, msgId) {
 
 /**
  * @param {object} [glow] {msgId, level} recuadro de usuario que brilla (0-2)
+ * @param {number} [frame] frame of the spinner (the thinking that is still
+ *   thinking spins with it)
  */
-export function buildChatLines(chat, t, width, glow = null) {
+export function buildChatLines(chat, t, width, glow = null, frame = 0) {
   const out = []
   for (const msg of chat.messages) {
     if (msg.role === 'user') {
@@ -733,7 +754,7 @@ export function buildChatLines(chat, t, width, glow = null) {
       // box area (columns relative to the start of the drawn line)
       for (let i = startIdx; i < out.length; i++) out[i].box = { x0: 0, x1: inner - 1 }
     } else if (msg.role === 'assistant') {
-      for (const l of renderAssistantMessage(msg, t, width, chat)) out.push(l)
+      for (const l of renderAssistantMessage(msg, t, width, chat, frame)) out.push(l)
     } else {
       for (const l of renderSystemMessage(msg, t, width)) out.push(l)
     }
@@ -747,9 +768,12 @@ export function buildChatLines(chat, t, width, glow = null) {
 
 /**
  * Draws the message area with scroll, text selection and a draggable bar.
- * @param {object} [extra] {hoverMsgId, heldMsgId} user box under the mouse
- *   (hover) or held down (held, it glows brighter)
- * @returns {{lines:Array, view:{x,y,w,h,start,end}, maxScroll:number, boxes:Map}}
+ * @param {object} [extra] {hoverMsgId, heldMsgId, hoverThink} user box under
+ *   the mouse (hover) or held down (held, it glows brighter); hoverThink = the
+ *   part of the thinking whose header is under the mouse
+ * @returns {{lines:Array, view:{x,y,w,h,start,end}, maxScroll:number,
+ *   boxes:Map, thinks:Map}} boxes = own messages, thinks = headers of the
+ *   thinking (part -> {start,end,x0,x1,msgId}: a click on one opens or closes it)
  */
 export function renderMessages(screen, t, rect, chat, extra = {}) {
   const { x, y, w, h } = rect
@@ -767,7 +791,7 @@ export function renderMessages(screen, t, rect, chat, extra = {}) {
   const glowId = extra.heldMsgId || extra.hoverMsgId || null
   const glow = glowId ? { msgId: glowId, level: extra.heldMsgId ? 2 : 1 } : null
 
-  const all = buildChatLines(chat, t, textW, glow)
+  const all = buildChatLines(chat, t, textW, glow, extra.frame || 0)
   for (const line of all) {
     line.plain = line.segs.map((s) => s[0]).join('')
   }
@@ -780,6 +804,17 @@ export function renderMessages(screen, t, rect, chat, extra = {}) {
     const prev = boxes.get(id)
     if (prev) prev.end = i
     else boxes.set(id, { start: i, end: i, x0: all[i].box.x0, x1: all[i].box.x1 })
+  }
+
+  // headers of the thinking ("+ Thinking (●) 3.4s"): a click opens or closes
+  // each one on its own (the whole row reacts, it is a button)
+  const thinks = new Map()
+  for (let i = 0; i < all.length; i++) {
+    if (!all[i].think) continue
+    const part = all[i].think
+    const prev = thinks.get(part)
+    if (prev) prev.end = i
+    else thinks.set(part, { start: i, end: i, x0: 0, x1: textW - 1, msgId: all[i].msgId })
   }
 
   const total = all.length
@@ -798,6 +833,13 @@ export function renderMessages(screen, t, rect, chat, extra = {}) {
     const rowY = y + i
     const abs = start + i
     const selectedMsg = line.msgId && line.msgId === chat.selectedId
+
+    // the row of a thinking the mouse is over paints as a button: the whole
+    // header is the clickable thing
+    if (line.think && extra.hoverThink === line.think) {
+      const m = buttonMood(t, 1)
+      screen.fill(x, rowY, textW, 1, { bg: m?.bg || t.palette.selectedBg })
+    }
 
     if (selectedMsg) screen.fill(x, rowY, textW, 1, { bg: t.selection.bg })
 
@@ -837,7 +879,7 @@ export function renderMessages(screen, t, rect, chat, extra = {}) {
     screen.fill(sx, y + pos, 1, thumbH, { bg: t.messages.scrollbarThumb })
   }
 
-  return { lines: all, view, maxScroll, boxes }
+  return { lines: all, view, maxScroll, boxes, thinks }
 }
 
 /** Normalizes a selection {a:{line,col}, b:{line,col}} into ordered ranges */

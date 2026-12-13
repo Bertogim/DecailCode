@@ -125,11 +125,41 @@ export class Chat {
     return this.add(makeMessage('system', [systemPart(text, 'info', false)]))
   }
 
+  /**
+   * Opens or closes the THINKING of a message (the `open` of its reason part):
+   * each thinking is seen or hidden on its own, by clicking its header in the
+   * chat, and the choice STAYS: it travels in the part and is saved with it.
+   * @param {string} msgId
+   * @param {boolean} open
+   * @returns {boolean} true when that message had thinking to open or close
+   */
+  thinkOpen(msgId, open) {
+    const msg = this.messages.find((m) => m.id === msgId)
+    if (!msg) return false
+    const part = (msg.parts || []).find((p) => p.type === 'reason')
+    if (!part) return false
+    part.open = !!open
+    return true
+  }
+
   /** Clears the history */
   clear() {
     this.messages = []
     this.scroll = 0
     this.selectedId = null
+  }
+
+  /**
+   * Drops a message from the history (an answer that never got to say
+   * anything: a request that failed at the door). The order of what is left
+   * does not move: the history keeps telling the conversation as it was.
+   * @returns {boolean} true when the message was there
+   */
+  drop(msg) {
+    const i = this.messages.indexOf(msg)
+    if (i === -1) return false
+    this.messages.splice(i, 1)
+    return true
   }
 
   /**

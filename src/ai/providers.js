@@ -315,7 +315,10 @@ export async function listModels(providerId, key) {
  * Chat completion with streaming (SSE). `onChunk(text)` is called with each
  * piece of the answer as it arrives; `onReasoning(text)`, with the thinking of
  * the models that THINK, when they send it apart. The promise resolves when it
- * ends.
+ * ends, and it RESOLVES WITH THE USAGE THE PROVIDER SENDS: the real token
+ * count of the request (`{usage:{prompt_tokens, completion_tokens,
+ * total_tokens}}`), which arrives on the last chunk when `include_usage` is
+ * asked for — no estimates: what the provider says.
  *
  * With the audit on (`backend settings logs true`) each request leaves its
  * trail of raw files on disk: see src/backend/rawlog.js.
@@ -328,6 +331,8 @@ export async function listModels(providerId, key) {
  * @param {(text:string)=>void} opts.onChunk
  * @param {(text:string)=>void} [opts.onReasoning]
  * @param {AbortSignal} [opts.signal] interrupting the turn cuts the request
+ * @returns {Promise<{usage:object|null}>} the usage of the request, if the
+ *   provider sent it (the OpenAI-compatible ones do with include_usage)
  */
 export async function streamChat(opts) {
   const p = providerById(opts.provider)
@@ -342,6 +347,9 @@ export async function streamChat(opts) {
     top_p: 0.7,
     max_tokens: 1024,
     stream: true,
+    // the tokens of THIS request, as the provider counts them: they come on
+    // the last chunk of the stream (before [DONE])
+    stream_options: { include_usage: true },
   }
   if (nivel !== 'none') {
     cuerpo.chat_template_kwargs = { thinking: true }
@@ -370,6 +378,9 @@ export async function streamChat(opts) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  // the REAL token count: on the last chunk (the one with no choices), when
+  // the provider is asked for it with include_usage
+  let uso = null
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
@@ -384,6 +395,7 @@ export async function streamChat(opts) {
         if (payload && payload !== '[DONE]') {
           try {
             const json = JSON.parse(payload)
+            if (json?.usage && typeof json.usage === 'object') uso = json.usage
             const delta = json?.choices?.[0]?.delta
             const piece = delta?.content
             // the thinking, when the model sends it apart from the answer
@@ -409,4 +421,6 @@ export async function streamChat(opts) {
       ms: Date.now() - t0,
     })
   }
+  // what the provider counted: tokens of prompt, of answer and in total
+  return { usage: uso }
 }

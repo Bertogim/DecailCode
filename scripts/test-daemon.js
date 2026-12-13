@@ -14,6 +14,7 @@ import { Backend } from '../src/backend/index.js'
 import { BackendServer } from '../src/backend/server.js'
 import { BackendClient } from '../src/backend/client.js'
 import { saveApiKey, forgetApiKey, setFetchImpl } from '../src/ai/providers.js'
+import { reasonPart } from '../src/state/chat.js'
 
 /** Body of the last chat completion the fake API saw */
 let ultimoBody = null
@@ -300,6 +301,87 @@ await ok('el retry (r) viaja al daemon y allí se reenvía', async () => {
   assert.equal(await c.retry(chat.id), true, 'the daemon says there was something to ask again')
   assert.ok(await waitFor(() => chat.busy, 6000), 'and the turn goes out again')
   assert.ok(await waitFor(() => !chat.busy, 8000), 'and ends')
+  c.close()
+})
+
+// un turno que falla se reintenta SOLO en el daemon: el error no se escribe en
+// el chat, viaja como notice (el frente lo pinta como toast abajo)
+await ok('un turno fallado se reintenta solo en el daemon, y el error es un notice', async () => {
+  const home = process.env.DECAIL_HOME
+  process.env.DECAIL_HOME = path.join(tmpdir(), `decail-daemon-fallo-${process.pid}`)
+  let peticiones = 0
+  setFetchImpl(async (url) => {
+    if (String(url).endsWith('/v1/models')) {
+      return { ok: true, json: async () => ({ data: [{ id: 'meta/llama-3.3-70b-instruct', owned_by: 'meta' }] }) }
+    }
+    peticiones += 1
+    return { ok: false, status: 502, json: async () => ({ error: { message: 'the api is down' } }) }
+  })
+  try {
+    saveApiKey('nvidia', 'nvapi-daemon-fallo')
+    const c = new BackendClient({ socketPath: SOCKET })
+    assert.ok(await waitFor(() => c._ready, 3000), 'the client connects')
+    c.store.provider = 'nvidia'
+    c.store.model = 'meta/llama-3.3-70b-instruct'
+    const chat = c.store.active
+    // cuántas respuestas hay ANTES: el fallo no debe dejar ninguna más (el
+    // clear del espejo no llega al daemon, así que se cuenta lo que hay)
+    const asistentesAntes = chat.messages.filter((m) => m.role === 'assistant').length
+    const usuariosAntes = chat.messages.filter((m) => m.role === 'user').length
+    c.send(chat.id, 'algo que falla')
+    // el error llega como NOTICE (un toast en el frente) cuando se quedan sin
+    // intentos: es la señal de que los reintentos automáticos ya acabaron
+    assert.ok(
+      await waitFor(() => events.some((e) => e.type === 'notice' && e.kind === 'err' && /the api is down/.test(e.text))),
+      'el error viaja como notice',
+    )
+    // reintentó solo: el primer intento + MAX_INTENTOS, sin que nadie lo pida
+    assert.ok(peticiones >= 3, `reintentó solo: ${peticiones} peticiones`)
+    // y el chat se queda como estaba: sin error ni respuesta vacía
+    assert.ok(!chat.messages.some((m) => m.parts?.[0]?.level === 'error'), 'ni una línea de error en el chat')
+    assert.equal(chat.messages.filter((m) => m.role === 'assistant').length, asistentesAntes,
+      'ni un mensaje vacío de más')
+    assert.equal(chat.messages.filter((m) => m.role === 'user').length, usuariosAntes + 1, 'el mensaje del usuario, una sola vez')
+    // el snapshot dice qué chat falló: el frente sabe si la r es un reintento
+    assert.equal(c._fallido, chat.id, 'the snapshot says which chat ran out of retries')
+    assert.equal(c.puedeRetry(chat.id), true, 'so the r of the frontend is a retry')
+    c.close()
+  } finally {
+    setFetchImpl(null)
+    forgetApiKey('nvidia')
+    try {
+      rmSync(process.env.DECAIL_HOME, { recursive: true, force: true })
+    } catch { /* nothing */ }
+    if (home === undefined) delete process.env.DECAIL_HOME
+    else process.env.DECAIL_HOME = home
+  }
+})
+
+// el pensamiento se abre o se cierra desde el frente: la elección viaja al
+// daemon (es la que guarda el chat) y vuelve en el snapshot
+await ok('abrir o cerrar un pensamiento viaja al daemon y se guarda', async () => {
+  const c = new BackendClient({ socketPath: SOCKET })
+  assert.ok(await waitFor(() => c._ready, 3000), 'the client connects')
+  // el daemon tiene un mensaje con pensamiento (como el que deja un modelo real)
+  const delDaemon = backend.store.active
+  const msg = delDaemon.assistant('la respuesta')
+  const razona = reasonPart('pensándomelo')
+  razona.ms = 1200
+  msg.parts.splice(0, 0, razona)
+  backend.emit({ type: 'change', reason: 'test' }) // que le llegue al frente
+  const chat = c.store.active
+  assert.ok(await waitFor(() => chat.messages.some((m) => m.parts.some((p) => p.type === 'reason'))),
+    'el pensamiento llega al frente')
+  const parte = () => backend.store.active.messages.find((m) => m.id === msg.id).parts.find((p) => p.type === 'reason')
+  assert.equal(parte().open, undefined, 'de entrada está cerrado')
+  // el frente lo abre: viaja (el daemon es el que guarda)
+  c.setThinkOpen(chat.id, msg.id, true)
+  assert.ok(await waitFor(() => parte().open === true), 'la elección viaja al daemon')
+  assert.ok(await waitFor(() => chat.messages.find((m) => m.id === msg.id).parts.find((p) => p.type === 'reason').open === true),
+    'y vuelve en el snapshot')
+  // y se cierra igual
+  c.setThinkOpen(chat.id, msg.id, false)
+  assert.ok(await waitFor(() => parte().open === false), 'y se cierra también')
   c.close()
 })
 

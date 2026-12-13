@@ -15,6 +15,7 @@ import { Backend } from '../src/backend/index.js'
 import { dataDir, dataPaths, APP_DIR } from '../src/state/paths.js'
 import { ensureConfig, configPath, backendSettings, setBackendSetting } from '../src/state/config.js'
 import { saveApiKey, apiKeyOf, forgetApiKey } from '../src/ai/providers.js'
+import { reasonPart } from '../src/state/chat.js'
 
 let passed = 0
 let failed = 0
@@ -249,6 +250,33 @@ await ok('una foto pegada sigue en el historial al reabrir la sesión', async ()
   assert.equal(mio.imgs[0].mime, 'image/png', 'with its type')
   assert.equal(mio.imgs[0].data, 'LAFOTOENBASE64', 'with its bytes')
   assert.equal(b2.retry(c2.id), true, 'and there is something to ask again: the message with its photo')
+})
+
+await ok('un pensamiento abierto sigue abierto al reabrir la sesión', async () => {
+  // cada thinking se ve o no por su cuenta, y esa elección se GUARDA en el chat:
+  // al reabrir, el que quedó abierto sigue abierto (y se puede cerrar otra vez)
+  const dir = carpeta()
+  enHome(dir)
+  const b1 = new Backend()
+  b1.seed()
+  const chat = b1.store.active
+  const respuesta = chat.assistant('esta es la respuesta')
+  const razona = reasonPart('estuve pensándomelo')
+  razona.ms = 3400
+  respuesta.parts.splice(0, 0, razona)
+  // el usuario lo deja ABIERTO (un clic en la cabecera del chat)
+  assert.equal(b1.setThinkOpen(chat.id, respuesta.id, true), true, 'se puede abrir')
+  assert.equal(razona.open, true, 'abierto')
+  b1.close() // salida limpia: todo queda guardado
+
+  const b2 = new Backend()
+  assert.equal(b2.restore(), true, 'something was recovered')
+  const vuelto = b2.store.chats.find((c) => c.id === chat.id)
+  const deVuelta = vuelto.messages.find((m) => m.id === respuesta.id).parts.find((p) => p.type === 'reason')
+  assert.equal(deVuelta.open, true, 'sigue abierto: la elección se guardó')
+  // y se cierra cuando tú quieras (cada uno por su cuenta)
+  assert.equal(b2.setThinkOpen(vuelto.id, respuesta.id, false), true, 'y se cierra')
+  assert.equal(deVuelta.open, false, 'cerrado')
 })
 
 await ok('un chat cerrado sigue guardado y se reabre con su historia', async () => {

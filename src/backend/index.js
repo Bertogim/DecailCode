@@ -35,12 +35,20 @@ import { Store } from '../state/store.js'
 import { textPart, toolPart } from '../state/chat.js'
 import { truncate } from '../core/text.js'
 import { runTurn, Token, seedWelcome, seedDemo } from '../ai/fake.js'
-import { routerEngine, RETRY_HINT } from '../ai/engine.js'
+import { routerEngine } from '../ai/engine.js'
 import { Db, SCHEMA, plainChat, plainMsg, plainText, applyEvent, hydrateStore, emptyState } from './db.js'
 import { ensureConfig } from '../state/config.js'
 
 /** The simulated engine, on its own (a frontend may inject it by hand) */
 export const fakeEngine = { runTurn, Token }
+
+/**
+ * How many times a failed turn retries on its own before giving up: the same
+ * question goes out again without anybody pressing `r` (a network hiccup, a
+ * provider that answers 503 for a second). When they run out, the error does
+ * NOT go into the chat: it is a toast, and `r` still asks again by hand.
+ */
+export const MAX_INTENTOS = 2
 
 export class Backend {
   /**
@@ -67,8 +75,12 @@ export class Backend {
     this.dispatching = false
     // abort token of the turn in course
     this.token = null
-    // token/context estimate of the active chat (the footer shows it)
-    this.usage = { tokens: 0, context: 0 }
+    // token/context estimate of the active chat (the footer shows it). When a
+    // real provider sends its usage, it is REPLACED by the real numbers
+    // (`real: true`): what the provider says, not an estimate
+    this.usage = { tokens: 0, context: 0, real: false }
+    // the last turn that ran out of retries: what `r` asks again by hand
+    this._fallado = null
     // last tool result seen per chat: the guides go out with it
     this._tools = new Map()
 
@@ -419,7 +431,10 @@ export class Backend {
     this.deduceTitle(chat, text)
     chat.user(text, imgs)
     chat.touch() // escribir es usar: sube en /sessions
-    this.ready.push({ text, chatId: chat.id, imgs })
+    this.ready.push({ text, chatId: chat.id, imgs, tries: 0 })
+    // a new question replaces whatever had failed: there is nothing to ask
+    // again by hand anymore
+    this._fallado = null
     this.dispatch()
     this.emit({ type: 'change', reason: 'send' })
   }
@@ -467,24 +482,55 @@ export class Backend {
 
   /**
    * Asks again: the last thing the user said, without putting their message in
-   * the history twice. It is the retry of an error (`r` in the chat): the turn
-   * goes out again with the same text and, if a turn is in course, this one
-   * waits for it to finish.
+   * the history twice. It is what `r` does when a turn ran out of automatic
+   * retries: the turn goes out again with the same text and, if a turn is in
+   * course, this one waits for it to finish.
    * @returns {boolean} true when there was something to ask again
    */
   retry(chatId) {
     const chat = this.chatById(chatId)
     if (!chat) return false
-    // the last thing the user said (the error came after it)
+    // what failed the last time (the turn that ran out of retries), or the
+    // last thing the user said
+    const fallado = this._fallado && this._fallado.chatId === chat.id ? this._fallado : null
     const ultimo = [...chat.messages].reverse().find((m) => m.role === 'user')
-    if (!ultimo) return false
-    const texto = (ultimo.parts || []).map((p) => p.text || '').join('\n').trim()
+    const texto = fallado
+      ? fallado.text
+      : ultimo
+        ? (ultimo.parts || []).map((p) => p.text || '').join('\n').trim()
+        : ''
     if (!texto) return false
     // y con las imágenes que traía: preguntar otra vez sin ellas sería volver a
     // enviar el texto del [Image N] y nada más
-    this.ready.push({ text: texto, chatId: chat.id, imgs: ultimo.imgs })
+    this.ready.push({ text: texto, chatId: chat.id, imgs: fallado ? fallado.imgs : ultimo.imgs, tries: 0 })
+    this._fallado = null
     this.dispatch()
     this.emit({ type: 'change', reason: 'retry' })
+    return true
+  }
+
+  /**
+   * Is there something to ask again by hand (`r`)? True when the last turn of
+   * that chat ran out of automatic retries. Errors no longer stay in the chat,
+   * so this is what says whether `r` is a retry or just the letter r.
+   */
+  puedeRetry(chatId) {
+    return !!this._fallado && this._fallado.chatId === chatId
+  }
+
+  /**
+   * Opens or closes the thinking of a message (its reason part): the choice of
+   * the user, which is SAVED: it travels in the part, so it is in the snapshot
+   * and on disk. A change event goes out (the frontends repaint) and the state
+   * is persisted.
+   * @returns {boolean} true when that message had thinking to open or close
+   */
+  setThinkOpen(chatId, msgId, open) {
+    const chat = this.chatById(chatId)
+    if (!chat) return false
+    if (!chat.thinkOpen(msgId, open)) return false
+    this.schedulePersist()
+    this.emit({ type: 'change', reason: 'think-open' })
     return true
   }
 
@@ -539,15 +585,27 @@ export class Backend {
           continue
         }
         this.ready.splice(i, 1)
-        void this.runTurnFor(chat, item.text, item.imgs)
+        void this.runTurnFor(chat, item)
       }
     } finally {
       this.dispatching = false
     }
   }
 
-  /** A reply turn over a chat: the engine does the work, the backend drives it */
-  async runTurnFor(chat, text, imgs = []) {
+  /**
+   * A reply turn over a chat: the engine does the work, the backend drives it.
+   *
+   * When the turn FAILS it retries ON ITS OWN: the same question goes out
+   * again (up to MAX_INTENTOS times) without anybody pressing `r`. The error
+   * is NEVER written in the chat: each attempt is a notice, and when the
+   * retries run out it stays as one (a toast at the bottom, and `r` still asks
+   * again by hand). An interruption is not an error: nothing is retried.
+   * @param {Chat} chat
+   * @param {{text:string, chatId:string, imgs:Array, tries:number}} item what
+   *   was sent (with its attempt count, so the retries know when to stop)
+   */
+  async runTurnFor(chat, item) {
+    const { text, imgs = [] } = item
     const token = new this.engine.Token()
     this.token = token
     chat.token = token
@@ -558,12 +616,28 @@ export class Backend {
     const ctx = {
       emit: () => this.onEngineEmit(chat),
       setStatus: (text, kind) => this.setStatus(text, kind),
+      // the REAL token count, when the provider sends it (never an estimate)
+      setUsage: (u) => this.setUsage(u),
     }
     try {
       await this.engine.runTurn(chat, text, ctx, token, imgs)
+      // it worked: there is nothing left to ask again by hand
+      this._fallado = null
     } catch (err) {
-      // an error ALWAYS carries its retry: `r` in the chat asks again
-      chat.system('error: ' + err.message + RETRY_HINT, 'error')
+      if (!token.aborted) {
+        const intento = (item.tries || 0) + 1
+        if (intento <= MAX_INTENTOS) {
+          // it retries on its own: the same question, straight back to the queue
+          this.ready.push({ text, chatId: chat.id, imgs, tries: intento })
+          this.notice(`${err.message} — retrying (${intento}/${MAX_INTENTOS})`, 'warn')
+        } else {
+          // out of retries: the error does NOT go into the chat, it is a toast
+          // (the frontend paints the errors at the bottom, next to the box)
+          this.notice(`error: ${err.message}`, 'err')
+          this.setStatus('error — r to retry', 'err')
+          this._fallado = { chatId: chat.id, text, imgs }
+        }
+      }
     }
 
     chat.setBusy(false)
@@ -598,7 +672,7 @@ export class Backend {
       this.pending = this.pending.filter((p) => p !== next)
       chat.user(next.text, next.imgs)
       chat.touch()
-      this.ready.push({ text: next.text, chatId: chat.id, imgs: next.imgs })
+      this.ready.push({ text: next.text, chatId: chat.id, imgs: next.imgs, tries: 0 })
     }
   }
 
@@ -610,7 +684,7 @@ export class Backend {
     for (const h of hints) {
       chat.user(h.text, h.imgs)
       chat.touch()
-      this.ready.push({ text: h.text, chatId: chat.id, imgs: h.imgs })
+      this.ready.push({ text: h.text, chatId: chat.id, imgs: h.imgs, tries: 0 })
     }
     this.notice(hints.length === 1 ? 'hint sent' : `${hints.length} hints sent`, 'ok')
     this.emit({ type: 'change', reason: 'hints' })
@@ -674,14 +748,41 @@ export class Backend {
     return this.store.cwd
   }
 
-  /** Estimated tokens/context of the active chat (the footer shows it) */
+  /**
+   * Estimated tokens/context of the active chat (the footer shows it). It is
+   * the fallback of the LOCAL engine, which has no provider to ask: when a
+   * real provider has sent its usage, the estimate does not touch it (the real
+   * number is the one that stays).
+   */
   estimateUsage() {
+    if (this.usage.real) return
     let chars = 0
     const chat = this.store.active
     if (chat) for (const m of chat.messages) chars += JSON.stringify(m.parts).length
     this.usage = {
       tokens: Math.round((this.usage.tokens * 0.4) + (chars / 4) * 0.6),
       context: Math.min(100, (chars / 32000) * 100),
+      real: false,
+    }
+  }
+
+  /**
+   * The provider says how many tokens the request carried: that number REPLACES
+   * the estimate (`real: true`). The one that fills the context window is the
+   * prompt (the whole history that was sent); the completion is the answer.
+   * @param {{prompt_tokens?:number, completion_tokens?:number, total_tokens?:number}} u
+   */
+  setUsage(u) {
+    if (!u || typeof u !== 'object') return
+    const prompt = Number(u.prompt_tokens) || 0
+    const completion = Number(u.completion_tokens) || 0
+    const total = Number(u.total_tokens) || prompt + completion
+    if (!total) return
+    this.usage = {
+      // the context used is what was SENT: the prompt of the last request
+      tokens: prompt || total,
+      context: Math.min(100, ((prompt || total) / 1_000_000) * 100),
+      real: true,
     }
   }
 }

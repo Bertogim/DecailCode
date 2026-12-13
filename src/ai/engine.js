@@ -21,9 +21,6 @@ import { reasonPart } from '../state/chat.js'
 /** Local provider: no key, no network: the simulated engine */
 export const LOCAL_PROVIDER = 'decail'
 
-/** Every error says how to try again (the chat answers with `r`) */
-export const RETRY_HINT = ' — r to retry'
-
 /**
  * Abort token of a turn. Besides `aborted` (what the backend looks at) it
  * carries the AbortController that cuts the HTTP request in flight: esc does
@@ -89,22 +86,32 @@ function messagesOf(chat, vision = true) {
 /**
  * A real turn over the network: the answer streams into a text part of the
  * chat, chunk by chunk, exactly as the simulated engine does.
+ *
+ * An error (the API down, a dead key, the network) is NOT written in the chat:
+ * it is THROWN so that the backend retries the turn on its own and, when it
+ * gives up, says it with a toast. If the request failed at the door, the empty
+ * answer message is dropped: a failed turn leaves the history as it was.
  */
 async function providerTurn(chat, userText, ctx, token, { provider, key, model, imgs = [], think = 'none' }) {
   const name = `${provider}/${model}`
   ctx.setStatus(imgs.length ? `asking ${name} with an image…` : `asking ${name}…`, 'run')
+  // the message goes in NOW, where the turn starts: it has to keep its place
+  // in the history (if it waited for the first chunk, what is queued while
+  // the API answers would land before the answer itself)
+  const msg = chat.assistant('')
+  const part = msg.parts[0]
+  // a model that THINKS sends its reasoning apart: it goes in its own part,
+  // dimmed, before the answer (only if it actually sends it). The part knows
+  // how long it thought (ms), which is what the indicator shows at the end
+  let razona = null
+  let t0 = 0
+  const cierraRazon = () => {
+    if (razona && !razona.ms) razona.ms = Date.now() - t0
+  }
   try {
-    const msg = chat.assistant('')
-    const part = msg.parts[0]
-    // a model that THINKS sends its reasoning apart: it goes in its own part,
-    // dimmed, before the answer (only if it actually sends it). The part knows
-    // how long it thought (ms), which is what the indicator shows at the end
-    let razona = null
-    let t0 = 0
-    const cierraRazon = () => {
-      if (razona && !razona.ms) razona.ms = Date.now() - t0
-    }
-    await streamChat({
+    // the provider ALSO says how many tokens the request carried: the real
+    // number (the footer used to show an estimate)
+    const { usage } = await streamChat({
       provider,
       key,
       model,
@@ -127,17 +134,26 @@ async function providerTurn(chat, userText, ctx, token, { provider, key, model, 
       },
     })
     cierraRazon() // o acabó el turno sin respuesta
+    if (usage) ctx.setUsage(usage)
     if (!part.text && !token.aborted) part.text = '*(the model returned nothing)*'
     if (token.aborted) part.text += '\n\n*(interrupted)*'
     ctx.setStatus('ready', 'ok')
   } catch (err) {
-    if (!token.aborted) {
-      // an error ALWAYS carries its retry: `r` in the chat asks again
-      chat.system(`error ${name}: ${err.message}${RETRY_HINT}`, 'error')
-      ctx.setStatus(`error ${name}`, 'err')
+    // interrupted by hand: it is NOT an error (nothing is retried nor reported)
+    if (token.aborted) {
+      part.text += '\n\n*(interrupted)*'
+      return
     }
+    // a request that failed at the door says nothing: the empty answer does
+    // not stay in the history
+    if (!part.text && !razona) chat.drop(msg)
+    // a real error goes up, saying WHICH model failed: the backend retries it
+    // on its own and, when it gives up, it says it with a toast (never a
+    // message in the chat)
+    throw new Error(`${name}: ${err.message}`)
+  } finally {
+    ctx.emit()
   }
-  ctx.emit()
 }
 
 /**

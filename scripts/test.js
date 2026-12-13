@@ -356,9 +356,12 @@ await okAsync('it starts and paints every area', async () => {
   const app = makeApp()
   await app.start()
   const text = plain(app)
-  for (const trozo of ['▤', 'decail', 'welcome', 'Ask anything…', 'ready', 'decail/decail-1']) {
+  for (const trozo of ['▤', 'decail', 'welcome', 'Ask anything…', 'decail/decail-1']) {
     assert.ok(text.includes(trozo), `falta "${trozo}" en el frame`)
   }
+  // y el texto gris de "ready" que había sobre la caja: fuera
+  const estado = app.screen.toPlain()[app.currentLayout().status.y]
+  assert.ok(!/ready/.test(estado), `la línea de estado ya no dice "ready": ${JSON.stringify(estado)}`)
   app.destroy()
 })
 
@@ -2072,7 +2075,7 @@ await okAsync('notices stack at the top all at once', async () => {
   await app.start()
   app.showToast('first', 'ok')
   app.showToast('second', 'warn')
-  app.showToast('third', 'err')
+  app.showToast('third', 'warn')
   assert.equal(app.toasts.length, 3)
   app.render()
   const v = app.msgView
@@ -2084,6 +2087,25 @@ await okAsync('notices stack at the top all at once', async () => {
   // each one with a frame (│ on the sides)
   const framed = app.screen.toPlain()[v.y + 1].includes('│')
   assert.ok(framed, 'the notice carries a frame')
+  app.destroy()
+})
+
+await okAsync('an error does NOT paint up there: it goes to the bottom of the chat', async () => {
+  const app = makeApp()
+  await app.start()
+  app.render()
+  const m = app.currentLayout().messages
+  app.showToast('the api key does not work', 'err')
+  assert.equal(app.errToasts.length, 1, 'the error has its own stack')
+  assert.equal(app.toasts.length, 0, 'and it does not mix with the ones above')
+  app.render()
+  const filas = app.screen.toPlain()
+  // la última fila del área de mensajes, justo encima de la línea de estado
+  const ultima = m.y + m.h - 1
+  assert.ok(/the api key does not work/.test(filas[ultima] || filas[ultima - 1] || ''),
+    `el error se pinta abajo del chat: ${JSON.stringify(filas.slice(ultima - 2, ultima + 1))}`)
+  // y el hueco de arriba sigue limpio
+  assert.ok(!/the api key/.test(filas.slice(m.y, m.y + 3).join('\n')), 'ni se cuela arriba')
   app.destroy()
 })
 
@@ -2252,15 +2274,16 @@ await okAsync('every message keeps the agent it was generated with', async () =>
   app.destroy()
 })
 
-await okAsync('there is no circle before the AI name nor in "ready"', async () => {
+await okAsync('there is no circle before the AI name, and the status line sits empty at rest', async () => {
   const app = makeApp()
   await app.start()
   app.render()
   const rows = app.screen.toPlain()
   const cab = rows.find((f) => f.includes('decail-1'))
   assert.ok(cab && /^ {2,}decail-1/.test(cab), `the header must not carry a circle: ${JSON.stringify(cab?.slice(0, 14))}`)
-  const ready = rows.find((f) => f.includes('ready'))
-  assert.ok(ready && /^ *●/.test(ready) === false, `ready must not carry a circle: ${JSON.stringify(ready?.slice(0, 8))}`)
+  // en reposo la línea de estado NO lleva nada: ni "ready" ni el "model …" gris
+  const estado = rows[app.currentLayout().status.y].trim()
+  assert.equal(estado, '', `la línea de estado está vacía: ${JSON.stringify(estado)}`)
   app.destroy()
 })
 
@@ -2467,9 +2490,13 @@ const API_MODELS_ORDENADOS = [...API_MODELS].sort((a, b) => a.id.localeCompare(b
 const API_SSE =
   'data: {"choices":[{"delta":{"content":"Hola"}}]}\n\n' +
   'data: {"choices":[{"delta":{"content":" decail"}}]}\n\n' +
+  // el usage real de la petición, como lo manda el proveedor con include_usage
+  'data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":4,"total_tokens":127}}\n\n' +
   'data: [DONE]\n\n'
 
 let lastChatBody = null
+// cuántas peticiones de chat ha visto el API falso (los reintentos se cuentan)
+let apiChatCount = 0
 let apiFail = false
 // el API tarda en contestar (para probar el turno en curso)
 let apiLento = false
@@ -2483,6 +2510,7 @@ const fakeFetch = async (url, init = {}) => {
     return { ok: true, status: 200, json: async () => ({ data: [...API_MODELS, ...apiExtra] }) }
   }
   if (u.endsWith('/v1/chat/completions')) {
+    apiChatCount += 1
     if (apiFail) return { ok: false, status: 401, json: async () => ({ error: { message: 'invalid key' } }) }
     if (apiLento) {
       // tarda, pero un abort lo corta (como el fetch de verdad)
@@ -2497,7 +2525,7 @@ const fakeFetch = async (url, init = {}) => {
     const eventos = apiRazona
       ? [
         'data: {"choices":[{"delta":{"reasoning_content":"estoy pensando"}}]}\n\n',
-        'data: {"choices":[{"delta":{"reasoning_content":" un poco más"}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning_content":" en **negrita** y `código`"}}]}\n\n',
         ...API_SSE.split('\n\n').filter(Boolean).map((t) => t + '\n\n'),
         'data: [DONE]\n\n',
       ]
@@ -2814,31 +2842,61 @@ await okAsync('models that are not text are discarded', async () => {
   app.destroy()
 })
 
-await okAsync('an error always has a retry (r asks again)', async () => {
+await okAsync('an error retries on its own: nothing is written in the chat, it is a toast', async () => {
+  const app = makeApp()
+  try {
+    await app.start()
+    forgetApiKey('nvidia')
+    saveApiKey('nvidia', 'nvapi-test-123')
+    await app.detectModels()
+    await type(app, '/model nvidia/llama-3.1-nemotron-70b-instruct\r')
+    app.store.active.clear() // el chat de bienvenida ya trae respuestas: ni una de más
+    // el API falla: el turno se reintenta SOLO, sin que nadie toque la r
+    apiFail = true
+    const antes = apiChatCount
+    await type(app, 'hola que falla\r')
+    // el primer intento + los reintentos automáticos (MAX_INTENTOS)
+    assert.ok(await waitFor(() => apiChatCount - antes >= 3, 8000),
+      `reintentó solo: ${apiChatCount - antes} peticiones`)
+    // el error NUNCA acaba en el chat: es un toast (abajo, junto a la caja)
+    assert.ok(app.toast && app.toast.kind === 'err', `sale como toast: ${app.toast?.text}`)
+    assert.match(app.toast.text, /^error: nvidia\//)
+    assert.ok(!app.store.active.messages.some((m) => m.parts?.[0]?.level === 'error'), 'ni una línea de error en el chat')
+    assert.ok(!app.store.active.messages.some((m) => m.role === 'assistant'), 'ni un mensaje vacío')
+    // con los intentos agotados, la r sigue preguntando a mano
+    apiFail = false
+    await type(app, 'r')
+    assert.equal(app.buffer.value, '', 'la r no se escribió: fue el reintento')
+    assert.ok(await waitFor(() => app.store.active.messages.some((m) => m.role === 'assistant'), 8000),
+      'se preguntó de nuevo')
+    assert.equal(app.store.active.messages.at(-1).parts.find((p) => p.type === 'text').text, 'Hola decail',
+      'la respuesta llega')
+    // y una `r` sin nada que reintentar se escribe como cualquier letra
+    await type(app, 'r')
+    assert.equal(app.buffer.value, 'r')
+  } finally {
+    apiFail = false
+    forgetApiKey('nvidia')
+    app.destroy()
+  }
+})
+
+await okAsync('the tokens of the footer are the REAL ones: the ones the provider sends', async () => {
+  // el API falso manda su usage (prompt 123, total 127): la barra muestra ESE
+  // número, no una estimación de caracteres
   const app = makeApp()
   await app.start()
   forgetApiKey('nvidia')
   saveApiKey('nvidia', 'nvapi-test-123')
   await app.detectModels()
   await type(app, '/model nvidia/llama-3.1-nemotron-70b-instruct\r')
-  // el API falla: el turno acaba en error
-  apiFail = true
-  await type(app, 'hola que falla\r')
-  assert.ok(await waitFor(() => app.store.active.messages.some((m) => m.parts?.[0]?.level === 'error'), 5000),
-    'el error llegó')
-  const err = app.store.active.messages.at(-1)
-  assert.match(err.parts[0].text, /^error nvidia\/.*$/)
-  assert.ok(err.parts[0].text.endsWith('r to retry'), `el error dice cómo reintentar: ${err.parts[0].text}`)
-  // `r` con la caja vacía: vuelve a preguntar lo mismo
-  apiFail = false
-  await type(app, 'r')
-  assert.ok(await waitFor(() => app.store.active.messages.some((m) => m.role === 'assistant'), 5000),
-    'se preguntó de nuevo')
-  assert.equal(app.store.active.messages.at(-1).parts.find((p) => p.type === 'text').text, 'Hola decail',
-    'la respuesta llega')
-  // y una `r` sin error detrás se escribe como cualquier letra
-  await type(app, 'r')
-  assert.equal(app.buffer.value, 'r')
+  await type(app, 'hola nvidia\r')
+  assert.ok(await waitFor(() => !app.store.active.busy, 5000), 'la respuesta llega')
+  assert.equal(app.backend.usage.real, true, 'el número viene del proveedor, no de una estimación')
+  assert.equal(app.backend.usage.tokens, 123, 'el contexto usado es el prompt que se envió de verdad')
+  app.render()
+  const footer = app.screen.toPlain().at(-1)
+  assert.match(footer, /123\/1M/, `la barra muestra el número real: ${JSON.stringify(footer)}`)
   forgetApiKey('nvidia')
   app.destroy()
 })
@@ -3219,10 +3277,10 @@ await okAsync('the think level travels in the request (and off when none)', asyn
   app.destroy()
 })
 
-await okAsync('the thinking: Thinking… on the status line, and a clic shows it', async () => {
-  // el API manda reasoning_content aparte: el pensamiento tiene su parte, la
-  // barra de estado lleva su indicador (clic lo abre/cierra) y al acabar dice
-  // cuánto tardó
+await okAsync('the thinking lives ONLY in the chat: "+ Thinking ⠋ 3.4s", markdown, no italics', async () => {
+  // el API manda reasoning_content aparte: el pensamiento tiene SU BLOQUE en el
+  // chat (no en la barra de estado), con cabecera clicable, markdown completo
+  // y sin cursiva de base
   apiExtra.push({ id: 'qwen/qwq-32b-preview', owned_by: 'qwen' })
   apiRazona = true
   try {
@@ -3238,29 +3296,58 @@ await okAsync('the thinking: Thinking… on the status line, and a clic shows it
     const razona = respuesta.parts.find((p) => p.type === 'reason')
     assert.ok(razona, 'the thinking has its own part')
     assert.match(razona.text, /estoy pensando/, `with its text: ${razona.text}`)
-    // tardó algo: queda medido (ms), que es lo que dice el indicador
+    // tardó algo: queda medido (ms), que es lo que dice la cabecera
     assert.ok(razona.ms >= 0, `and how long it took: ${razona.ms}ms`)
     app.render()
-    const estado = app.screen.toPlain()[app.currentLayout().status.y]
-    assert.match(estado, /Thought/, `the status line says it: ${JSON.stringify(estado)}`)
-    assert.match(estado, /●/, 'with its small circle, not a dash')
-    // escondido de entrada: no se pinta hasta que lo pides
-    assert.ok(!app.screen.toPlain().join('\n').includes('estoy pensando'),
-      'the thinking is hidden until you ask for it')
-    // un clic en el indicador lo muestra (greyed out)
-    const zona = app.statusZones.find((z) => z.id === 'think-toggle')
-    assert.ok(zona, 'the indicator is clickable')
-    const sy = app.currentLayout().status.y
-    await type(app, `\x1b[<0;${zona.x + 3};${sy + 1}M`)
-    await type(app, `\x1b[<0;${zona.x + 3};${sy + 1}m`)
+
+    // 1) la barra de estado NO lleva nada de thinking: vive solo en el chat
+    const estado = app.screen.toPlain()[app.currentLayout().status.y].trim()
+    assert.equal(estado, '', `la línea de estado está vacía: ${JSON.stringify(estado)}`)
+
+    // 2) la cabecera en el chat: "+ Thinking (●) 3.4s", cerrada de entrada
+    const filas = app.screen.toPlain()
+    const cab = filas.find((l) => l.includes('Thinking'))
+    assert.ok(cab, 'la cabecera está en el chat')
+    assert.match(cab, /^\s*\+\s+Thinking\s+⠋\s+[\d.]+s/, `con su formato: ${JSON.stringify(cab)}`)
+    assert.ok(!filas.join('\n').includes('estoy pensando'), 'cerrado: el pensamiento no se ve')
+
+    // 3) un clic en la cabecera lo abre: markdown completo, sin cursiva
+    // fila de PANTALLA (toPlain) en la que se ve un texto, o null
+    const filaDe = (texto) => {
+      const v = app.msgView
+      const i = app.screen.toPlain().slice(v.y, v.y + v.h).findIndex((l) => l.includes(texto))
+      return i === -1 ? null : v.y + i
+    }
+    const clicEn = async (texto) => {
+      const fila = filaDe(texto)
+      assert.ok(fila !== null, `la fila de ${texto} está a la vista`)
+      await type(app, `\x1b[<0;5;${fila + 1}M`) // pulsar en la cabecera
+      await type(app, `\x1b[<0;5;${fila + 1}m`)  // soltar: se abre o se cierra
+    }
+    await clicEn('Thinking')
+    assert.equal(razona.open, true, 'un clic lo abre')
     app.render()
-    assert.ok(razona.open, 'the part opens')
-    assert.ok(app.screen.toPlain().join('\n').includes('estoy pensando'), 'and it is painted')
-    assert.ok(app.screen.toPlain().join('\n').includes('Thinking') === false, 'without the Thinking… of while it thinks')
-    // otro clic lo esconde
-    await type(app, `\x1b[<0;${zona.x + 3};${sy + 1}M`)
-    await type(app, `\x1b[<0;${zona.x + 3};${sy + 1}m`)
-    assert.equal(razona.open, false, 'and another clic hides it')
+    const abierto = app.screen.toPlain().join('\n')
+    assert.ok(abierto.includes('estoy pensando'), 'y se ve el pensamiento')
+    assert.ok(abierto.includes('negrita'), 'con su markdown (negrita)')
+    assert.ok(abierto.includes('código'), 'y su código')
+    // la base NO es cursiva: cursiva solo lo que el modelo escriba como cursiva
+    const filaTexto = filaDe('estoy pensando')
+    const celda = app.screen.cells[filaTexto][app.msgView.x + 5]
+    assert.equal(celda.key.split('|')[2][2], '0', `sin cursiva de base: ${celda.key}`)
+    // y al acabar, una línea de separación antes de la respuesta
+    const filaCodigo = filaDe('código')
+    assert.equal(app.screen.toPlain()[filaCodigo + 1].trim(), '', 'una línea en blanco separa')
+    assert.match(app.screen.toPlain()[filaCodigo + 2], /Hola/, 'y detrás va la respuesta')
+
+    // 4) otro clic lo cierra
+    await clicEn('Thinking')
+    assert.equal(razona.open, false, 'otro clic lo cierra')
+    app.render()
+    assert.ok(!app.screen.toPlain().join('\n').includes('estoy pensando'), 'ya no se ve')
+
+    // 5) la elección queda guardada en la parte (viaja y persiste)
+    assert.equal(razona.open, false, 'el open queda en el thinking, guardado')
     apiExtra.length = 0
     forgetApiKey('nvidia')
     app.destroy()
@@ -3563,7 +3650,7 @@ await okAsync('el merge de dos mensajes con imagen junta también las fotos', as
   }
 })
 
-await okAsync('el retry (r) vuelve a enviar la imagen, no solo su texto', async () => {
+await okAsync('un turno fallado se reintenta solo, y la r de después lleva la imagen', async () => {
   apiExtra.push({ id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', owned_by: 'nvidia' })
   const app = makeApp()
   try {
@@ -3572,18 +3659,19 @@ await okAsync('el retry (r) vuelve a enviar la imagen, no solo su texto', async 
     saveApiKey('nvidia', 'nvapi-test-123')
     await app.detectModels()
     await type(app, '/model nvidia/nemotron-3.5-super-vl-120b-a12b\r')
+    app.store.active.clear() // el chat de bienvenida ya trae respuestas
     setClipboardReader(() => null)
     setClipboardImageReader(() => ({ mime: 'image/png', data: 'LAFOTO', bytes: 4096 }))
     await type(app, '\x16')
-    // el API falla: queda el error con su retry
+    // el API falla: se reintenta solo y el error se queda en un toast
     apiFail = true
     await type(app, 'qué se ve\r')
-    assert.ok(await waitFor(() => {
-      const ult = app.store.active.messages.at(-1)
-      return ult?.role === 'system' && ult.parts[0]?.level === 'error'
-    }, 8000), 'the error is in the chat')
+    assert.ok(await waitFor(() => app.toast && app.toast.kind === 'err', 8000),
+      'el error sale como toast, no en el chat')
+    assert.ok(!app.store.active.messages.some((m) => m.role === 'assistant'),
+      'el fallo no deja ningún mensaje vacío en el chat')
     apiFail = false
-    await type(app, 'r') // preguntar otra vez
+    await type(app, 'r') // preguntar otra vez a mano
     assert.equal(app.buffer.value, '', 'the r did not end up in the box: it was the retry')
     assert.ok(app.toast && /asking again/.test(app.toast.text), `notice: ${app.toast?.text}`)
     assert.ok(await waitFor(() => app.store.active.busy, 6000), 'the turn goes out again')

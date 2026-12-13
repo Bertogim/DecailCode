@@ -25,7 +25,7 @@ import {
 } from './core/ansi.js'
 import { truncate, strWidth } from './core/text.js'
 import { copyToClipboard, readFromClipboard, readImageFromClipboard } from './core/clipboard.js'
-import { renderToasts } from './ui/toast.js'
+import { renderToasts, renderToastsBottom } from './ui/toast.js'
 import { Backend } from './backend/index.js'
 import { listDirs, parentDir, shortPath, toAbsDir, isDir, baseName } from './state/fsdir.js'
 import { dataPaths } from './state/paths.js'
@@ -33,7 +33,7 @@ import { loadPrefs, savePrefs, toggleEn } from './state/prefs.js'
 
 /** What is clickable in the bottom bar: the chips (model / mode / think) and
  * the current path, which opens /cd */
-const CHIPS = ['model', 'mode', 'think', 'cwd', 'think-toggle']
+const CHIPS = ['model', 'mode', 'think', 'cwd']
 /** Buttons of the pending windows (⧉ / ✓ / ✗) */
 const PENDING_BUTTONS = ['merge', 'confirm', 'cancel']
 
@@ -100,8 +100,11 @@ export class App {
     this.statusZones = []
     this.pendingZones = []
     this.cwdBefore = null
-    // notices (stacked at the top); `toast` stays the most recent one
+    // notices (stacked at the top); `toast` stays the most recent one.
+    // The ERRORS live apart, at the BOTTOM of the chat (next to the box): a
+    // failed turn says it there, it is not written in the history
     this.toasts = []
+    this.errToasts = []
     this.toastSeq = 0
     // hover/hold over tabs and boxes of own messages
     this.hoverTab = null
@@ -112,6 +115,9 @@ export class App {
     // pending window buttons (⧉ ✓ ✗). The tab bar buttons (< > +) and the
     // tabs are covered by hoverTab / heldBtn
     this.hoverBtn = null
+    // cabecera de un pensamiento ("+ Thinking…") bajo el ratón o pulsada
+    this.hoverThink = null
+    this.clickThink = null
     this.heldBtn = null
     // chip pressed on down (the action fires on release, like the message boxes)
     this.clickChip = null
@@ -281,14 +287,18 @@ export class App {
     this.msgRender = renderMessages(s, t, layout.messages, chat, {
       hoverMsgId: this.hoverMsgId,
       heldMsgId: this.heldMsgId,
+      // la cabecera del pensamiento sobre la que está el ratón se pinta marcada
+      hoverThink: this.hoverThink,
+      // el ⠋ del pensamiento en curso gira con el frame
+      frame: this.frame,
     })
     this.msgView = this.msgRender ? this.msgRender.view : null
+    // la línea de estado solo lleva el spinner de lo que está en curso: el
+    // pensamiento del modelo vive en el chat, en su propia cabecera
     this.statusZones = renderStatus(s, t, layout.status, {
       streaming: !!chat?.busy,
       label: this.store.status.text,
       spinner: this.frame,
-      // el pensamiento del último mensaje, si lo hay (su indicador es clicable)
-      think: this.pensamientoActual(),
     })
 
     const streaming = !!chat?.busy
@@ -336,6 +346,11 @@ export class App {
     if (this.toasts.length) {
       renderToasts(s, t, layout.messages, this.toasts, queuedWindowHeight(pendQueued))
     }
+    // the ERRORS, at the bottom of the chat: just above the status line and
+    // the box, where you are looking when the answer fails
+    if (this.errToasts.length) {
+      renderToastsBottom(s, t, layout.messages, this.errToasts)
+    }
 
     // the bottom bar goes BEFORE the dialog: the scrim of the dialog dims it
     // too (a dialog is modal: only the dialog stays bright)
@@ -350,7 +365,9 @@ export class App {
       // the tab bar and the CTRL+G picker); the path and the context used
       // (234K/1M) are ALWAYS there
       cwd: this.shortCwd(),
-      uso: `${fmtCompact(this.backend.usage.tokens)}/${fmtCompact(CONTEXT_WINDOW)}`,
+      // the context used and the window of the model: the REAL tokens the
+      // provider counted (the estimate is only for the local engine)
+      uso: `${fmtCompact(this.backend.usage.tokens)}/${fmtCompact(this.ventanaActual())}`,
       hoverChip: CHIPS.includes(this.hoverBtn) ? this.hoverBtn : null,
       heldChip: CHIPS.includes(this.heldBtn) ? this.heldBtn : null,
     })
@@ -365,17 +382,37 @@ export class App {
   }
 
   /**
-   * The thinking of the LAST message of the active chat, if it has one: what
-   * the indicator of the status line shows (and what a clic opens or hides).
-   * @returns {{ms:number, open:boolean}|null}
+   * Header of a thinking ("+ Thinking (●) 3.4s") under these coordinates, or
+   * null: the whole row is a button that opens or closes THAT thinking (each
+   * one on its own) and the choice stays saved in the part.
+   * @returns {{part:object, msgId:string}|null}
    */
-  pensamientoActual() {
+  hitThink(x, y) {
+    const render = this.msgRender
+    const view = this.msgView
+    const thinks = render?.thinks
+    if (!thinks || !thinks.size || !view) return null
+    if (y < view.y || y >= view.y + view.h) return null
+    if (x < view.x || x >= view.x + view.w) return null
+    const abs = view.start + (y - view.y)
+    if (abs < view.start || abs >= view.end) return null
+    const rel = x - view.x
+    for (const [part, box] of thinks) {
+      if (abs < box.start || abs > box.end) continue
+      if (rel < box.x0 || rel > box.x1) continue
+      return { part, msgId: box.msgId }
+    }
+    return null
+  }
+
+  /** A click on a thinking header: it opens or closes (and it is saved) */
+  toggleThink(hit) {
     const chat = this.store.active
-    const ultimo = chat?.messages[chat.messages.length - 1]
-    if (!ultimo || ultimo.role !== 'assistant') return null
-    const razona = (ultimo.parts || []).find((p) => p.type === 'reason')
-    if (!razona) return null
-    return { ms: razona.ms || 0, open: !!razona.open, part: razona }
+    if (!chat || !hit?.part) return
+    hit.part.open = !hit.part.open
+    // viaja (y se guarda): con daemon, el snapshot lo confirma
+    this.backend.setThinkOpen?.(chat.id, hit.msgId, hit.part.open)
+    this.scheduleRender()
   }
 
   /** Shortcut: short path of the current directory */
@@ -400,6 +437,18 @@ export class App {
     const cwd = this.store.cwd
     if (home && cwd.startsWith(home)) return '~' + cwd.slice(home.length)
     return cwd.split('/').slice(-2).join('/')
+  }
+
+  /**
+   * The context window of the model in use, for the "used / window" of the
+   * footer. When the API SAYS it (OpenRouter-style entries carry
+   * context_length in their raw), that is the number; the ones that say
+   * nothing (NVIDIA) keep the usual million.
+   */
+  ventanaActual() {
+    const raw = this.modeloActual()?.raw
+    const n = Number(raw?.context_length || raw?.context_window || raw?.max_context_length || 0)
+    return n > 0 ? n : CONTEXT_WINDOW
   }
 
   // ------------------------------------------------------------------ estado
@@ -820,6 +869,13 @@ export class App {
       changed = true
     }
 
+    // la cabecera de un pensamiento también es del ratón: se marca al pasar
+    const thinkPart = this.hitThink(ev.x, ev.y)?.part || null
+    if (thinkPart !== this.hoverThink) {
+      this.hoverThink = thinkPart
+      changed = true
+    }
+
     if (changed) this.scheduleRender()
   }
 
@@ -951,7 +1007,7 @@ export class App {
         return
       }
       if (this.selecting) {
-        this.finishSelection()
+        this.finishSelection(ev)
         return
       }
       // the chips run on release (press + release on the same one), like the
@@ -1168,6 +1224,9 @@ export class App {
     // --- text selection in the messages --------------------------------------
     if (this.store.overlay) return
     if (ev.button !== 'left') return
+    // la cabecera de un pensamiento: un clic (sin arrastrar) lo abre o cierra
+    const thinkHit = this.hitThink(ev.x, ev.y)
+    if (thinkHit) this.clickThink = thinkHit
     // box of an own message: it stays bright and, when it is only a click
     // (no dragging), the revert · fork · copy menu opens
     const boxHit = this.hitUserBox(ev.x, ev.y)
@@ -1186,7 +1245,7 @@ export class App {
   }
 
   /** On mouse release: copies the selection and notifies (success or failure) */
-  finishSelection() {
+  finishSelection(ev = null) {
     const chat = this.store.active
     this.selecting = false
     if (!chat) return
@@ -1195,8 +1254,19 @@ export class App {
     const sel = normalizeSelection(chat.selection)
     const boxId = this.clickBox
     this.clickBox = null
+    // un clic en la cabecera de un pensamiento: se ve o se esconde (y se
+    // guarda). Se compara la PARTE: si el ratón se fue a otra fila, no
+    const thinkHit = this.clickThink
+    this.clickThink = null
     if (!sel) {
       chat.selection = null
+      if (thinkHit) {
+        if (ev && this.hitThink(ev.x, ev.y)?.part === thinkHit.part) {
+          this.toggleThink(thinkHit)
+        }
+        this.scheduleRender()
+        return
+      }
       // simple click on an own box: revert · fork · copy menu
       if (boxId) {
         this.openMsgMenu(boxId)
@@ -1229,14 +1299,19 @@ export class App {
     this.scheduleRender()
   }
 
-  /** Floating notice for a few seconds (they stack at the top, all at once) */
+  /**
+   * Floating notice for a few seconds. The ERRORS go to their own stack at
+   * the BOTTOM of the chat (next to the box); the rest stack at the top.
+   */
   showToast(text, kind = 'ok') {
     const id = ++this.toastSeq
-    this.toasts.push({ id, text, kind })
-    if (this.toasts.length > 4) this.toasts.shift()
+    const abajo = kind === 'err'
+    const pila = abajo ? this.errToasts : this.toasts
+    pila.push({ id, text, kind })
+    if (pila.length > 4) pila.shift()
     setTimeout(() => {
-      const i = this.toasts.findIndex((t) => t.id === id)
-      if (i !== -1) this.toasts.splice(i, 1)
+      const i = pila.findIndex((t) => t.id === id)
+      if (i !== -1) pila.splice(i, 1)
       if (this.running) this.render()
     }, 2600)
     this.scheduleRender()
@@ -1244,7 +1319,9 @@ export class App {
 
   /** The most recent notice (the tests look at it here) */
   get toast() {
-    return this.toasts[this.toasts.length - 1] || null
+    const todos = [...this.toasts, ...this.errToasts]
+    if (!todos.length) return null
+    return todos.reduce((a, b) => (a.id > b.id ? a : b))
   }
 
   // ------------------------------------------------------------------ actions
@@ -1364,16 +1441,6 @@ export class App {
     else if (id === 'think') this.openThinkPicker()
     // a clic en la ruta de abajo: el navegador de carpetas (/cd)
     else if (id === 'cwd') this.openCd()
-    // un clic en "Thinking…"/"Thought …": muestra o esconde el pensamiento
-    else if (id === 'think-toggle') this.togglePensamiento()
-  }
-
-  /** Muestra o esconde el pensamiento del último mensaje (está greyed out) */
-  togglePensamiento() {
-    const pensamiento = this.pensamientoActual()
-    if (!pensamiento?.part) return
-    pensamiento.part.open = !pensamiento.part.open
-    this.scheduleRender()
   }
 
   /** Picker of the thinking levels of the model in use (none/low/medium/high) */
@@ -2274,14 +2341,15 @@ export class App {
   }
 
   /**
-   * `r` sobre un error: asks the backend for the same thing again. Only when
-   * the last message of the chat is an error: otherwise the letter is typed.
+   * `r` with the box empty: asks the backend for the same thing again. Only
+   * when there IS something to ask again — the failed turns retry on their
+   * own, so by hand it is only when those retries ran out (the backend is the
+   * one that knows). Otherwise the letter is typed.
    */
   retryLast() {
     const chat = this.store.active
-    const ultimo = chat?.messages[chat.messages.length - 1]
-    const esError = ultimo && ultimo.role === 'system' && ultimo.parts[0]?.level === 'error'
-    if (!esError || !this.backend.retry(chat.id)) {
+    const fallado = chat && this.backend.puedeRetry?.(chat.id)
+    if (!chat || !fallado || !this.backend.retry(chat.id)) {
       // nothing to retry: the letter goes into the box, as always
       this.buffer.insert('r')
       return this.afterEdit()

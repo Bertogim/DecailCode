@@ -61,6 +61,8 @@ export class BackendClient {
     this._chatProxies = new Map()
     this._storeProxy = null
     this._usage = { tokens: 0, context: 0 }
+    // el chat cuyo último turno agotó los reintentos (lo dice el snapshot)
+    this._fallido = null
     this.pendingSource = []
     this._ready = false
     this._queue = []
@@ -157,13 +159,25 @@ export class BackendClient {
   /** A method of one chat, over the socket */
   chatCall(chatId, method, args = []) {
     const id = ++this._seq
-    this._write({ t: 'chat', id, method, args })
+    // el chatId viaja EXPLÍCITO: el `id` de la trama es el número de secuencia
+    // de la petición, y el daemon busca el chat por el suyo (sin esto, los
+    // métodos de chat —user, system, clear, thinkOpen…— no encontraban chat)
+    this._write({ t: 'chat', id, chatId, method, args })
   }
 
   /** A data property, over the socket */
   setCall(path, value) {
     const id = ++this._seq
     this._write({ t: 'set', id, path, value })
+  }
+
+  /**
+   * Is there something to ask again by hand (`r`)? It is read from the last
+   * snapshot: the daemon is the one that owns the turns and says which chat
+   * ran out of automatic retries.
+   */
+  puedeRetry(chatId) {
+    return this._fallido === chatId
   }
 
   onMessage(msg) {
@@ -262,6 +276,8 @@ export class BackendClient {
 
     this.pendingSource = (snap.pending || []).map((p) => ({ ...p }))
     this._usage = snap.usage ? { ...snap.usage } : this._usage
+    // el chat cuyo turno falló por última vez (es lo que decide la `r`)
+    this._fallido = snap.fallido ?? null
 
     // a mirror change is a change for whoever paints
     this._emit({ type: 'change', reason: 'snapshot' })
@@ -435,6 +451,15 @@ export class BackendClient {
     return this.call('chdir', [dir])
   }
 
+  /**
+   * Opens or closes the thinking of a message: it travels to the daemon (the
+   * one that owns the state), so the choice is saved with the part and every
+   * frontend sees the same.
+   */
+  setThinkOpen(chatId, msgId, open) {
+    return this.chatCall(chatId, 'thinkOpen', [msgId, open])
+  }
+
   pendingFor(chatId) {
     return (this.pendingSource || []).filter((p) => p.chatId === chatId)
   }
@@ -453,14 +478,20 @@ export class BackendClient {
     return parts.join(' · ') || 'nothing pending'
   }
 
-  /** Same estimate as the backend, over the mirror: no round trip needed */
+  /**
+   * Same estimate as the backend, over the mirror: no round trip needed. It is
+   * the fallback of the local engine: when the daemon has the REAL numbers
+   * (the provider sent its usage), the estimate does not touch them.
+   */
   estimateUsage() {
+    if (this._usage.real) return
     let chars = 0
     const chat = this._mirror.active
     if (chat) for (const m of chat.messages) chars += JSON.stringify(m.parts).length
     this._usage = {
       tokens: Math.round((this._usage.tokens * 0.4) + (chars / 4) * 0.6),
       context: Math.min(100, (chars / 32000) * 100),
+      real: false,
     }
   }
 

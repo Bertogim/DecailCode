@@ -58,6 +58,10 @@ export function serializeStore(store, backend) {
     })),
     pending: (backend?.pending || []).map((p) => ({ ...p })),
     usage: backend?.usage ? { ...backend.usage } : { tokens: 0, context: 0 },
+    // el chat cuyo último turno agotó los reintentos: lo lee el frente para
+    // saber si la `r` es un reintento o una letra más (viaja con el snapshot
+    // para que no haga falta preguntarle al daemon)
+    fallido: backend?._fallado?.chatId ?? null,
   }
 }
 
