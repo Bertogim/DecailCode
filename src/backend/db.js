@@ -285,6 +285,10 @@ export function plainChat(chat) {
     agent: chat.agent,
     workspaceId: chat.workspaceId,
     model: chat.model,
+    // un chat cerrado sigue guardado (con su historia), y la fecha de uso es
+    // lo que ordena /sessions
+    closed: !!chat.closed,
+    lastUsed: chat.lastUsed ?? null,
     messages: chat.messages.map(plainMsg),
   }
 }
@@ -388,6 +392,9 @@ export function hydrateStore(store, state) {
     chat.id = c.id
     chat.model = c.model || chat.model
     chat.busy = false // a turn does not survive its process
+    // cerrado y con su fecha: sigue en /sessions, donde ⏎ lo reabre
+    chat.closed = !!c.closed
+    chat.lastUsed = typeof c.lastUsed === 'number' ? c.lastUsed : Date.now()
     chat.messages = (c.messages || []).map((m) => ({
       ...m,
       time: typeof m.time === 'string' ? new Date(m.time) : m.time,

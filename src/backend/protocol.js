@@ -40,6 +40,9 @@ export function serializeStore(store, backend) {
       workspaceId: c.workspaceId,
       model: c.model,
       busy: c.busy,
+      // cerrado sigue existiendo (va a /sessions) y lastUsed ordena esa lista
+      closed: !!c.closed,
+      lastUsed: c.lastUsed ?? null,
       messages: c.messages.map((m) => ({
         id: m.id,
         role: m.role,

@@ -81,9 +81,11 @@ await ok('a message goes over and the answer comes back streaming', async () => 
 await ok('the notices of the backend arrive as events (frontend decides)', async () => {
   // close all the chats but one, and then try one more: the last one warns
   // through a notice (the TUI turns it into a toast; a web one, into a push)
-  while (client.store.chats.length > 1) {
+  // con tope: cerrar ya no borra, así que la condición no se vacía sola
+  for (let n = 0; n < 60 && client.store.activeChats.length > 1; n++) {
     await client.closeChat(client.store.active.id)
   }
+  assert.ok(client.store.chats.length > 1, 'los cerrados siguen en el daemon')
   await client.closeChat(client.store.active.id)
   assert.ok(
     await waitFor(() => events.some((e) => e.type === 'notice' && /cannot close the last chat/.test(e.text))),

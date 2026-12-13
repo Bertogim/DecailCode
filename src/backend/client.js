@@ -239,6 +239,11 @@ export class BackendClient {
       chat.workspaceId = c.workspaceId
       chat.model = c.model
       chat.busy = c.busy
+      // un chat cerrado sigue vivo en el frente: /sessions lo muestra y ⏎ lo
+      // reabre (si el snapshot no trajera el estado, un cerrado "reaparecería"
+      // en la barra de pestañas en el siguiente cambio)
+      chat.closed = !!c.closed
+      chat.lastUsed = typeof c.lastUsed === 'number' ? c.lastUsed : chat.lastUsed
       // the expanded tools are ours: they carry over by position
       const expandedAntes = chat.messages.map((m) => m.parts.map((p) => !!p.expanded))
       chat.messages = (c.messages || []).map((m) => ({
@@ -386,6 +391,11 @@ export class BackendClient {
   /** `r` on an error: asks again on the daemon (the one that owns the turn) */
   retry(chatId) {
     return this.call('retry', [chatId])
+  }
+
+  /** Reopens a closed chat from /sessions (its history is still there) */
+  reopenChat(chatId) {
+    return this.call('reopenChat', [chatId])
   }
 
   closeChat(chatId) {

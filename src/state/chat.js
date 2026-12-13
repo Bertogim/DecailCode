@@ -70,9 +70,20 @@ export class Chat {
     this.busy = false
     this.selectedId = null
     this.model = 'decail-1'
+    // when this chat was last USED (opened or written to): it is what the
+    // /sessions picker orders by (the most recent first)
+    this.lastUsed = Date.now()
+    // closed with "x" or from the picker: it does NOT disappear, it goes to
+    // /sessions (a closed chat is reopens with ⏎)
+    this.closed = false
     // text selection with the mouse: { a:{line,col}, b:{line,col} } | null
     this.selection = null
     this.selecting = false
+  }
+
+  /** It was used NOW: opening it or writing to it leaves it on top of the list */
+  touch() {
+    this.lastUsed = Date.now()
   }
 
   /** Adds a message and returns it */

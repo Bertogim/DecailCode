@@ -221,12 +221,15 @@ export class Backend {
           algo = this.db.log({ t: 'msg-set', chatId: chat.id, msg: plainMsg(last) }) || algo
         }
       }
-      // its data: title, agent, model, busy
+      // its data: title, agent, model, busy, and closed/lastUsed, which are what
+      // /sessions shows (a closed chat is kept, it is not deleted)
       const campos = {}
       if (chat.title !== previo.title) campos.title = chat.title
       if (chat.agent !== previo.agent) campos.agent = chat.agent
       if (chat.model !== previo.model) campos.model = chat.model
       if (chat.busy !== previo.busy) campos.busy = chat.busy
+      if (chat.closed !== previo.closed) campos.closed = chat.closed
+      if (chat.lastUsed !== previo.lastUsed) campos.lastUsed = chat.lastUsed
       if (Object.keys(campos).length) {
         algo = this.db.log({ t: 'chat-patch', id: chat.id, fields: campos }) || algo
       }
@@ -358,6 +361,15 @@ export class Backend {
     return closed
   }
 
+  /** Reopens a chat closed before (from /sessions): it goes back to the tab bar */
+  reopenChat(chatId) {
+    const chat = this.chatById(chatId)
+    if (!chat || !chat.closed) return null
+    this.store.reopenChat(chat.id)
+    this.emit({ type: 'change', reason: 'reopen-chat' })
+    return chat
+  }
+
   /** Empties the history of a chat */
   clearChat(chatId) {
     const chat = this.chatById(chatId)
@@ -406,6 +418,7 @@ export class Backend {
     if (!chat) return
     this.deduceTitle(chat, text)
     chat.user(text, imgs)
+    chat.touch() // escribir es usar: sube en /sessions
     this.ready.push({ text, chatId: chat.id, imgs })
     this.dispatch()
     this.emit({ type: 'change', reason: 'send' })
@@ -584,6 +597,7 @@ export class Backend {
     if (next) {
       this.pending = this.pending.filter((p) => p !== next)
       chat.user(next.text, next.imgs)
+      chat.touch()
       this.ready.push({ text: next.text, chatId: chat.id, imgs: next.imgs })
     }
   }
@@ -595,6 +609,7 @@ export class Backend {
     this.pending = this.pending.filter((p) => !hints.includes(p))
     for (const h of hints) {
       chat.user(h.text, h.imgs)
+      chat.touch()
       this.ready.push({ text: h.text, chatId: chat.id, imgs: h.imgs })
     }
     this.notice(hints.length === 1 ? 'hint sent' : `${hints.length} hints sent`, 'ok')

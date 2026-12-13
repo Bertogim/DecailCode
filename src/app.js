@@ -1589,24 +1589,32 @@ export class App {
     this.store.openOverlay(this.sessionsOverlay())
   }
 
-  /** Builds (or rebuilds) the sessions dialog */
+  /** Builds (or rebuilds) the sessions dialog: EVERY chat of every workspace,
+   * the closed ones included, ordered by last used (the most recent first) */
   sessionsOverlay() {
-    const chats = this.store.chats
+    const chats = this.store.chatsByUse()
     const items = chats.map((c) => {
       const ws = this.store.workspaces.find((w) => w.id === c.workspaceId)
+      const partes = [ws ? ws.name : '?']
+      if (c.busy) partes.push('running')
+      partes.push(`${c.messages.length} msg`)
+      if (c.closed) partes.push('cerrado')
       return {
         label: truncate(c.title, 26),
-        desc: `${ws ? ws.name : '?'}${c.busy ? ' · running' : ''} · ${c.messages.length} msg`,
+        desc: partes.join(' · '),
         chatId: c.id,
+        cerrado: !!c.closed,
       }
     })
     items.push({ label: '+ new chat', desc: 'in this workspace', nuevo: true })
     const actual = this.store.activeId
-    let index = Math.max(0, chats.findIndex((c) => c.id === actual))
+    let index = items.findIndex((it) => it.chatId === actual)
+    if (index < 0) index = 0
     return { type: 'sessions', minWidth: 56, index, scrollTop: 0, items }
   }
 
-  /** Opens the selected chat (and its workspace when it belongs to another) */
+  /** Opens the selected chat (and its workspace when it belongs to another).
+   * A closed one is REOPENED: closing a tab never deletes its history */
   sessionOpen(item) {
     if (!item) return
     if (item.nuevo) {
@@ -1616,7 +1624,12 @@ export class App {
     const chat = this.store.chats.find((c) => c.id === item.chatId)
     if (!chat) return
     this.store.activeWorkspace = chat.workspaceId
-    this.store.activateChat(chat.id)
+    if (chat.closed) {
+      this.backend.reopenChat(chat.id)
+      this.store.reopenChat(chat.id)
+    } else {
+      this.store.activateChat(chat.id)
+    }
     this.store.emit('sessions')
   }
 
@@ -1739,6 +1752,7 @@ export class App {
   /** Closes the selected chat and keeps the list open */
   sessionClose(item) {
     if (!item || item.nuevo) return
+    if (item.cerrado) return // ya está cerrado: no hay nada que cerrar
     const closed = this.backend.closeChat(item.chatId)
     if (!closed) return
     this.store.openOverlay(this.sessionsOverlay())

@@ -133,7 +133,8 @@ export class Store {
     if (this.workspaces.length <= 1) return null
     const ws = this.workspaces.find((w) => w.id === id)
     if (!ws) return null
-    if (this.chatsFor(id).length) return null
+    // con cerrados también: su historia sigue ahí, no se puede perder el sitio
+    if (this.allChatsFor(id).length) return null
     this.workspaces = this.workspaces.filter((w) => w.id !== id)
     if (this.activeWorkspace === id) {
       this.activeWorkspace = this.workspaces[0].id
@@ -144,24 +145,48 @@ export class Store {
     return ws
   }
 
-  /** Chats shown in the tab bar (the ones of the active workspace) */
+  /** Chats shown in the tab bar: the ones of the active workspace that are NOT
+   * closed (a closed chat lives on in /sessions, it is not deleted) */
   get activeChats() {
     return this.chatsFor(this.activeWorkspace)
   }
 
   chatsFor(workspaceId) {
+    return this.chats.filter((c) => c.workspaceId === workspaceId && !c.closed)
+  }
+
+  /** ALL the chats of a workspace, closed ones included (the picker) */
+  allChatsFor(workspaceId) {
     return this.chats.filter((c) => c.workspaceId === workspaceId)
   }
 
-  /** Switches workspace, wrapping around the list */
+  /** Ordered by last used: the most recent first (that is /sessions) */
+  chatsByUse() {
+    return [...this.allChats]
+      .sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0))
+  }
+
+  get allChats() {
+    return this.chats
+  }
+
+  /** Switches workspace, wrapping around the list (a workspace whose chats are
+   * all closed is skipped: there is nothing to see there) */
   cycleWorkspace(dir) {
     if (this.workspaces.length < 2) return
     const i = this.workspaces.findIndex((w) => w.id === this.activeWorkspace)
-    const next = (i + dir + this.workspaces.length) % this.workspaces.length
-    this.activeWorkspace = this.workspaces[next].id
-    const first = this.activeChats[0]
-    if (first) this.activeId = first.id
-    this.emit('workspace')
+    for (let n = 1; n <= this.workspaces.length; n++) {
+      const next = (i + dir * n + this.workspaces.length * n) % this.workspaces.length
+      const ws = this.workspaces[next]
+      if (!ws) continue
+      if (this.chatsFor(ws.id).length) {
+        this.activeWorkspace = ws.id
+        const first = this.activeChats[0]
+        if (first) this.activeId = first.id
+        this.emit('workspace')
+        return
+      }
+    }
   }
 
   // --- tabs ----------------------------------------------------------------
@@ -193,28 +218,42 @@ export class Store {
     this.emit('activate')
   }
 
-  /** Closes a tab (never leaves the app without one) */
+  /**
+   * Closes a tab. The chat does NOT go away: it is marked as closed and stays
+   * in /sessions, where ⏎ reopens it (it keeps its history). Never leaves the
+   * app without an open chat.
+   */
   closeChat(id) {
-    if (this.chats.length === 1) return null
-    const i = this.chats.findIndex((c) => c.id === id)
-    if (i === -1) return null
-    const [removed] = this.chats.splice(i, 1)
-
-    // if it was the last chat of its workspace and there are more, cleanup
-    const remaining = this.chatsFor(removed.workspaceId)
-    if (!remaining.length && this.workspaces.length > 1) {
-      this.workspaces = this.workspaces.filter((w) => w.id !== removed.workspaceId)
-      if (this.activeWorkspace === removed.workspaceId) {
-        this.activeWorkspace = this.workspaces[0].id
-      }
-    }
+    const chat = this.chats.find((c) => c.id === id)
+    if (!chat) return null
+    // el último abierto a la vista resiste: la barra nunca se queda sin uno
+    if (this.activeChats.length <= 1) return null
+    chat.closed = true
+    // a closed chat is not busy any more: nothing of it goes out
+    chat.busy = false
     if (this.activeId === id) {
-      const next = this.activeChats[0] || this.chats[0]
-      if (next) this.activeId = next.id
+      // el siguiente abierto: de este workspace si queda, y si no, de otro
+      // (cambiando de workspace: la barra nunca se queda vacía)
+      const next = this.activeChats[0] || this.chats.find((c) => !c.closed) || null
+      if (next) {
+        if (next.workspaceId !== this.activeWorkspace) this.activeWorkspace = next.workspaceId
+        this.activeId = next.id
+      }
     }
     this.followActive()
     this.emit('close-chat')
-    return removed
+    return chat
+  }
+
+  /** Reopens a closed chat (from /sessions): it goes back to the tab bar */
+  reopenChat(id) {
+    const chat = this.chats.find((c) => c.id === id)
+    if (!chat) return null
+    chat.closed = false
+    this.activeId = id
+    this.followActive()
+    this.emit('close-chat')
+    return chat
   }
 
   /** Cycles through tabs of the visible workspace */
@@ -260,6 +299,9 @@ export class Store {
     const i = this.activeChats.findIndex((c) => c.id === this.activeId)
     this.tabOffset = Math.max(0, i - 1)
     this.tabAuto = true
+    // usarlo es usarlo: queda el más reciente de /sessions
+    const activo = this.chats.find((c) => c.id === this.activeId)
+    if (activo) activo.touch()
   }
 
   /** Moves the tab window with the < > buttons (from here the user rules) */

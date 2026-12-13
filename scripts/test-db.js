@@ -251,6 +251,31 @@ await ok('una foto pegada sigue en el historial al reabrir la sesión', async ()
   assert.equal(b2.retry(c2.id), true, 'and there is something to ask again: the message with its photo')
 })
 
+await ok('un chat cerrado sigue guardado y se reabre con su historia', async () => {
+  const dir = carpeta()
+  enHome(dir)
+  const b1 = new Backend()
+  b1.seed()
+  const chat = b1.store.chats[1]
+  b1.send(chat.id, 'algo que se queda en la historia')
+  await new Promise((r) => setTimeout(r, 1200))
+  const mensajes = chat.messages.length
+  assert.ok(mensajes >= 2, `user + respuesta: ${mensajes}`)
+  b1.closeChat(chat.id)
+  assert.equal(chat.closed, true, 'se cierra')
+  b1.close() // a clean exit: everything is saved
+
+  const b2 = new Backend()
+  b2.restore()
+  const vuelto = b2.store.chats.find((c) => c.id === chat.id)
+  assert.ok(vuelto, 'el chat NO se borró: sigue guardado')
+  assert.equal(vuelto.closed, true, 'y sigue cerrado')
+  assert.equal(vuelto.messages.length, mensajes, 'con toda su historia')
+  // y se reabre: vuelve a la barra de pestañas
+  assert.equal(b2.reopenChat(chat.id)?.title, vuelto.title)
+  assert.equal(b2.store.chats.find((c) => c.id === chat.id).closed, false, 'abierto otra vez')
+})
+
 await ok('with nothing saved the demo state is seeded as always', async () => {
   const dir = carpeta()
   enHome(dir)

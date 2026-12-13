@@ -701,16 +701,18 @@ await okAsync('middle click on a tab closes it (and never the last one)', async 
   assert.ok(zone, 'there must be a tab that is not the active one')
   const title = app.store.chats.find((c) => c.id === zone.chatId).title
   await type(app, `\x1b[<1;${zone.x + 1};1M`) // 1 = middle button
-  assert.equal(app.store.chats.length, before - 1, 'the tab closes')
-  assert.ok(!app.store.chats.some((c) => c.id === zone.chatId), 'it is gone')
+  // cerrar NO borra: el chat se queda cerrado y sigue en /sessions
+  assert.equal(app.store.chats.length, before, 'the chat is still there')
+  assert.equal(app.store.chats.find((c) => c.id === zone.chatId).closed, true, 'closed')
   assert.ok(app.toast && app.toast.text.includes(title), `notice: ${app.toast?.text}`)
   // the last chat of the app cannot be closed with the middle button either
-  while (app.store.chats.length > 1) app.closeChatById(app.store.activeId)
+  for (let n = 0; n < 60 && app.store.activeChats.length > 1; n++) app.closeChatById(app.store.activeId)
   app.render()
   const last = app.tabZones.find((z) => !z.chatId.startsWith('__'))
   await type(app, `\x1b[<1;${last.x + 1};1M`)
-  assert.equal(app.store.chats.length, 1, 'the last one resists')
+  assert.equal(app.store.activeChats.length, 1, 'the last one resists')
   assert.ok(app.toast && /cannot close the last chat/.test(app.toast.text), `notice: ${app.toast?.text}`)
+  assert.equal(app.store.chats.length, before, 'closed ones are not gone')
   app.destroy()
 })
 
@@ -2280,14 +2282,18 @@ await okAsync('ctrl+c exits, ctrl+w closes the chat and ctrl+s lists sessions', 
   const title = app2.store.active.title
   app2.copier = null // no aplica, solo por claridad
   await type(app2, '\x17') // ctrl+w
-  assert.equal(app2.store.chats.length, before - 1, 'the chat must be closed')
+  // ctrl+w cierra el chat activo, pero NO lo borra: se queda cerrado
+  const cerrado = app2.store.chats.find((c) => c.title === title)
+  assert.ok(cerrado?.closed, 'the chat must be closed')
+  assert.ok(!app2.store.activeChats.some((c) => c.title === title), 'it leaves the tab bar')
   assert.notEqual(app2.store.active.title, title, 'and stay another active one')
   assert.ok(app2.toast && app2.toast.kind === 'ok', 'with a notice')
   // the last one cannot be closed
-  while (app2.store.chats.length > 1) await type(app2, '\x17')
+  for (let n = 0; n < 60 && app2.store.activeChats.length > 1; n++) await type(app2, '\x17')
   await type(app2, '\x17')
-  assert.equal(app2.store.chats.length, 1)
+  assert.equal(app2.store.activeChats.length, 1)
   assert.equal(app2.toast.kind, 'warn', 'it reports that it cannot')
+  assert.equal(app2.store.chats.length, before, 'and none of them is deleted')
   app2.destroy()
 
   // ctrl+s abre el selector de sesiones
@@ -3765,16 +3771,54 @@ await okAsync('"x" closes the selected chat and stays in the picker', async () =
   const total = app.store.chats.length
   await type(app, '/sessions\r')
   await type(app, 'x')
-  assert.equal(app.store.chats.length, total - 1, 'one must have been closed')
+  // se marca como cerrado: ni se borra ni desaparece de la lista
+  assert.equal(app.store.chats.length, total, 'the chat is NOT deleted')
+  assert.ok(app.store.chats.some((c) => c.closed), 'it is marked as closed')
   assert.equal(app.store.overlay?.type, 'sessions', 'the picker stays open')
   assert.ok(app.toast && app.toast.kind === 'ok', 'it must notify')
   // the active one stays valid
   assert.ok(app.store.active, 'there must remain an active chat')
   // and the last one cannot be closed
-  while (app.store.chats.length > 1) await type(app, 'x')
+  for (let n = 0; n < 60 && app.store.activeChats.length > 1; n++) await type(app, 'x')
   await type(app, 'x')
-  assert.equal(app.store.chats.length, 1, 'it is never left without chats')
+  assert.equal(app.store.activeChats.length, 1, 'it is never left without chats')
   assert.equal(app.toast.kind, 'warn', 'it reports that it cannot')
+  assert.equal(app.store.chats.length, total, 'and none is deleted')
+  app.destroy()
+})
+
+await okAsync('/sessions va ordenado por último uso y reabre los cerrados', async () => {
+  const app = makeApp()
+  await app.start()
+  // usar el segundo chat: al escribir, sube al principio de la lista
+  await type(app, '\x1b2')
+  const victima = app.store.activeId
+  await type(app, 'una pregunta de prueba\r')
+  await new Promise((r) => setTimeout(r, 300))
+  await type(app, '/sessions\r')
+  const ov = app.store.overlay
+  assert.equal(ov?.type, 'sessions', 'the picker opens')
+  const items = ov.items.filter((i) => !i.nuevo)
+  assert.equal(items[0].chatId, victima, 'the last used goes first')
+  // x: se cierra, pero NO se borra: sigue en la lista, marcado
+  const total = app.store.chats.length
+  await type(app, 'x')
+  assert.equal(app.store.chats.length, total, 'the chat is NOT deleted')
+  const cerrado = app.store.chats.find((c) => c.id === victima)
+  assert.ok(cerrado?.closed, 'it is closed')
+  await new Promise((r) => setTimeout(r, 80))
+  const enLista = app.store.overlay.items.find((i) => i.chatId === cerrado.id)
+  assert.ok(enLista, 'and it stays in the picker')
+  assert.ok(enLista.cerrado, 'marked as closed')
+  assert.match(enLista.desc, /cerrado/, `y se dice: ${enLista.desc}`)
+  // ⏎ sobre él: se reabre, con su historia
+  const indice = app.store.overlay.items.findIndex((i) => i.chatId === cerrado.id)
+  for (let n = 0; n < indice; n++) await type(app, '\x1b[B')
+  await type(app, '\r')
+  const abierto = app.store.chats.find((c) => c.id === cerrado.id)
+  assert.equal(abierto.closed, false, 'reabierto')
+  assert.ok(abierto.messages.length >= 2, `conserva la historia: ${abierto.messages.length} mensajes`)
+  assert.ok(!app.store.overlay, 'the picker closes')
   app.destroy()
 })
 
